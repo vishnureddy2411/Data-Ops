@@ -1,0 +1,95 @@
+import os
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from sentinel.app import app
+
+
+class Workflow(TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {
+            "SENTINEL_DB": str(Path(directory) / "tests.db"),
+            "SENTINEL_DEMO": "1",
+            "SENTINEL_ACCOUNTS": """{
+               "viewer":{"tenant":"sandbox","actor":"viewer","role":"viewer"},
+               "other":{"tenant":"other","actor":"second","role":"operator"}
+            }""",
+        }))
+        self.client = self.enterContext(TestClient(app))
+        self.client.headers["Authorization"] = "Bearer sentinel-demo-local"
+        result = self.client.post("/api/demo/incident")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.incident = f"/api/incidents/{result.json()['incident_id']}"
+
+    def post(self, operation, expected):
+        response = self.client.post(f"{self.incident}/{operation}")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], expected)
+
+    def signal(self, source, signal, resource, value, threshold, event_id):
+        payload = dict(source=source, signal=signal, resource=resource, value=value,
+                       threshold=threshold, event_id=event_id, pipeline="payments-enrichment",
+                       timestamp=datetime.now(UTC).isoformat())
+        response = self.client.post("/api/evidence", json=payload)
+        self.assertEqual(response.status_code, 202, response.text)
+        return payload
+
+    def test_demo_recovers_and_can_replay(self):
+        self.assertEqual(self.client.get("/").status_code, 200)
+        self.assertEqual(self.client.get("/static/app.js").status_code, 200)
+        before = self.client.get(self.incident).json()
+        self.assertEqual(len(before["evidence"]), 4)
+        self.assertEqual(before["evidence"][0]["signal"], "deployment")
+        self.assertIn("dashboard/Payments health", before["impact"])
+        self.assertEqual(len(before["hypotheses"][0]["evidence"]), 2)
+        self.assertEqual(self.client.post(self.incident + "/execute").status_code, 409)
+        self.post("plan", "awaiting_approval")
+        self.post("approve", "approved")
+        self.post("execute", "verifying")
+        self.post("execute", "verifying")
+        self.assertEqual(self.client.post(self.incident + "/verify").status_code, 409)
+        self.assertEqual(self.client.post("/api/demo/recovery").status_code, 200)
+        self.assertEqual(self.client.post("/api/demo/recovery").status_code, 200)
+        self.post("verify", "resolved")
+        self.post("verify", "resolved")
+        result = self.client.get(self.incident).json()
+        self.assertEqual(len(result["audit"]), 5)
+        self.assertEqual(len(result["evidence"]), 10)
+        self.assertNotEqual(self.client.post("/api/demo/incident").json()["incident_id"], result["id"])
+
+    def test_role_and_tenant_boundaries(self):
+        self.post("plan", "awaiting_approval")
+        self.client.headers["Authorization"] = "Bearer viewer"
+        self.assertEqual(self.client.get(self.incident).status_code, 200)
+        self.assertEqual(self.client.post(self.incident + "/approve").status_code, 403)
+        self.client.headers["Authorization"] = "Bearer other"
+        self.assertEqual(self.client.get("/api/incidents").json(), [])
+        self.assertEqual(self.client.get(self.incident).status_code, 404)
+        self.assertEqual(self.client.post(self.incident + "/approve").status_code, 404)
+        del self.client.headers["Authorization"]
+        self.assertEqual(self.client.get("/api/incidents").status_code, 401)
+
+    def test_stale_revision_returns_to_investigation(self):
+        self.post("plan", "awaiting_approval")
+        self.post("approve", "approved")
+        self.signal("git", "deployment", "k8s/payments-enrichment", 32, 0, "new-deploy")
+        self.post("execute", "investigating")
+        self.assertEqual(self.client.get(self.incident).json()["actions"][0]["state"], "stale")
+
+    def test_failed_verification_and_event_deduplication(self):
+        self.post("plan", "awaiting_approval")
+        self.post("approve", "approved")
+        self.post("execute", "verifying")
+        signal = self.signal("kafka", "consumer_lag", "kafka/payments.raw", 25000, 10000, "persistent-lag")
+        self.assertEqual(self.client.post("/api/evidence", json=signal).status_code, 202)
+        self.assertEqual(self.client.post("/api/evidence", json={**signal, "value": 0}).status_code, 409)
+        self.post("verify", "investigating")
+        result = self.client.get(self.incident).json()
+        self.assertEqual(len(result["evidence"]), 5)
+        self.assertEqual(result["actions"][0]["state"], "failed")

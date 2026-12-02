@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#10141d">
+<title>DataOps Sentinel</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/"><span class="mark" aria-hidden="true">◈</span> DataOps <strong>Sentinel</strong></a>
+  <div class="top-right"><a href="/docs">API docs ↗</a><button id="signout" hidden>Sign out</button></div>
+</header>
+<main>
+  <section id="login" class="panel narrow" hidden>
+    <h1>Connect to Sentinel</h1>
+    <form id="login-form"><label for="token">Access token</label>
+      <input id="token" type="password" required autocomplete="off"><button class="primary">Connect</button>
+    </form>
+  </section>
+  <section id="workspace" hidden>
+    <div class="intro">
+      <div><div class="eyebrow" id="tenant"></div><h1>Incident command</h1>
+      <p>Monitor streaming failures and verify pipeline recovery.</p></div>
+      <button id="demo" class="primary" hidden>+ Run sample incident</button>
+    </div>
+    <div class="stats" id="stats"></div>
+    <div class="layout">
+      <aside class="panel queue"><div class="section-head"><h2>Incident queue</h2><button id="refresh">Refresh</button></div><div id="queue"></div></aside>
+      <section id="detail" class="detail" aria-label="Incident details"></section>
+    </div>
+  </section>
+  <p id="notice" role="status" hidden></p>
+</main>
+</body>
+</html>
