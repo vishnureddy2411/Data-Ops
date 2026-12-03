@@ -6,6 +6,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).parent
+TENANT_TABLES = (
+    "incidents", "evidence", "lineage", "actions", "audit", "incident_analyses",
+    "incident_memory", "notification_outbox", "memory_vectors", "action_requests",
+)
 
 
 class Database:
@@ -39,12 +43,39 @@ class Database:
         if self.postgres:
             self.execute("SELECT pg_advisory_xact_lock(6285018177184)")
             self.execute(scripts)
+            self.enable_tenant_policies()
         else:
             self.connection.executescript(scripts)
 
 
+    def enable_tenant_policies(self):
+        from psycopg import sql
+
+        predicate = sql.SQL("""(
+            tenant = nullif(current_setting('sentinel.tenant', true), '')
+            OR current_setting('sentinel.system', true) = 'on'
+        )""")
+        for table in TENANT_TABLES:
+            state = self.execute(
+                """SELECT c.relrowsecurity,c.relforcerowsecurity,
+                          EXISTS (SELECT 1 FROM pg_policy p
+                                  WHERE p.polrelid=c.oid AND p.polname='sentinel_tenant') AS has_policy
+                   FROM pg_class c WHERE c.oid=to_regclass(?)""", (table,),
+            ).fetchone()
+            identifier = sql.Identifier(table)
+            if not state["has_policy"]:
+                self.connection.execute(
+                    sql.SQL("CREATE POLICY sentinel_tenant ON {} USING {} WITH CHECK {}")
+                    .format(identifier, predicate, predicate)
+                )
+            if not state["relrowsecurity"]:
+                self.connection.execute(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(identifier))
+            if not state["relforcerowsecurity"]:
+                self.connection.execute(sql.SQL("ALTER TABLE {} FORCE ROW LEVEL SECURITY").format(identifier))
+
+
 @contextmanager
-def database():
+def database(tenant=None, *, system=False):
     url = os.getenv("SENTINEL_DATABASE_URL")
     if url:
         import psycopg
@@ -57,6 +88,10 @@ def database():
         connection.execute("PRAGMA foreign_keys = ON")
     try:
         with connection:
+            if url:
+                connection.execute("SELECT set_config('sentinel.tenant', %s, true), "
+                                   "set_config('sentinel.system', %s, true)",
+                                   (tenant or "", "on" if system else "off"))
             yield Database(connection, bool(url))
     finally:
         connection.close()

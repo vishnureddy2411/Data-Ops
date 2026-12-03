@@ -34,7 +34,7 @@ stateDiagram-v2
     resolved --> [*]
 ```
 
-Tenant IDs are derived from the credential and applied to incident, evidence, lineage, action, history, and notification queries. SQLite serializes state-changing transactions. PostgreSQL serializes that work per tenant using transaction-scoped advisory locks. Migration and audit checks run against both stores. The PostgreSQL shared schema relies on application-level tenant filters.
+Tenant IDs are derived from the credential and applied to incident, evidence, lineage, action, history, and notification queries. SQLite serializes state-changing transactions. PostgreSQL serializes that work per tenant using transaction-scoped advisory locks. Migration and audit checks run against both stores. PostgreSQL applies forced row-level security as a second layer under a non-superuser application role. Request transactions set the authenticated tenant, and trusted maintenance transactions opt in to system scope.
 
 Live rollback is an optional Kubernetes image-operation adapter. Its plan binds the exact tenant, pipeline, Deployment, container, approved image digests, and configured policy. Kubernetes resource-version tests and a marker make mutations conditional and let operators recheck uncertain outcomes. The verification step reads Kubernetes rollout status and evaluates post-action telemetry. The advisory model does not have approval or execution credentials.
 
@@ -47,4 +47,4 @@ Live rollback is an optional Kubernetes image-operation adapter. Its plan binds 
 | Lineage | OpenLineage-compatible input, downstream graph traversal, snapshot freshness | Live producer and catalog onboarding |
 | Policy and remediation | Operator approval, simulated execution, allowlisted Kubernetes image rollback and stateful Flink restart | Additional action catalog, production policy integration, and customer staging sign-off |
 | Verification and memory | Time windows, background checks, recovery history, feature similarity, optional embedding search | Consolidation jobs and measured gains from historical incidents |
-| Enterprise and release | OIDC bearer validation, audit triggers, shared PostgreSQL, Kubernetes deployment base, metrics, Slack alerts, and runbooks | Interactive IdP login, database-enforced tenant isolation, disaster-recovery drills, production ingress and rollout, load targets, and pilot sign-off |
+| Enterprise and release | OIDC bearer validation, audit triggers, shared PostgreSQL, Kubernetes deployment base, metrics, Slack alerts, and runbooks | Interactive IdP login, customer database recovery drills, production ingress and rollout, load targets, and pilot sign-off |
