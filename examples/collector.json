@@ -6,13 +6,12 @@
   "interval_seconds": 30,
   "monitors": [
     {
-      "kind": "prometheus",
-      "url": "http://127.0.0.1:9090",
+      "kind": "kafka",
+      "bootstrap_servers": "127.0.0.1:59092",
       "pipeline": "payments-enrichment",
       "resource": "kafka/payments.raw",
-      "source": "kafka",
-      "metric": "consumer_lag",
-      "query": "sum(kafka_consumergroup_lag{consumergroup=\"payments-enrichment\",topic=\"payments.raw\"})",
+      "group": "payments-enrichment",
+      "topic": "payments.raw",
       "threshold": 10000
     },
     {

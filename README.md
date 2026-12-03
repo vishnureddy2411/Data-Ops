@@ -28,13 +28,13 @@ Interactive OpenAPI documentation is available at `/docs`. In demo mode the samp
 
 ## Collect telemetry
 
-Copy `examples/collector.json` and replace the endpoint addresses, Flink job ID, pipeline/resource identifiers, and Prometheus query with your environment's values. Configure a `collector` account on the server and provide its token to the collector in `SENTINEL_WRITE_TOKEN`. An endpoint can reference a separate read-only credential using its `token_env` setting.
+Copy `examples/collector.json` and replace the endpoint addresses, Flink job ID, pipeline/resource identifiers, and Kafka group/topic with your environment's values. Configure a `collector` account on the server and provide its token to the collector in `SENTINEL_WRITE_TOKEN`. An endpoint can reference a separate read-only credential using its `token_env` setting.
 
 ```sh
 python -m sentinel.collector examples/collector.json --once
 ```
 
-Remove `--once` for continuous polling. Prometheus queries must return a scalar or a single series. The collector reports missing or ambiguous results as errors. Align your query with the exporter's metric names and filter out samples older than your telemetry freshness policy. Kafka lag and Kubernetes pod restart observations can come from Prometheus exporters. Configure restart queries to report a recent increase rather than a pod's cumulative lifetime count. The Flink REST adapter reads job vertices, backpressure, and terminal checkpoint history. It uses the checkpoint's actual time so polling twice cannot count one checkpoint as two. Missing checkpoints are not reported as healthy.
+Remove `--once` for continuous polling. Prometheus queries must return a scalar or a single series. The collector reports missing or ambiguous results as errors. Align your query with the exporter's metric names and filter out samples older than your telemetry freshness policy. Kafka lag uses native broker queries in the example and can also come from Prometheus exporters. Kubernetes pod restart observations can come from Prometheus exporters. Configure restart queries to report a recent increase rather than a pod's cumulative lifetime count. The Flink REST adapter reads job vertices, backpressure, and terminal checkpoint history. It uses the checkpoint's actual time so polling twice cannot count one checkpoint as two. Missing checkpoints are not reported as healthy.
 
 Deployment notifications should be pushed through `/api/evidence` by your CI/CD system, with a stable event ID, `signal: deployment`, the deployment revision as the numeric value, and the actual rollout timestamp. Use the same pipeline for its Kafka, Flink, and deployment evidence. To trace impact, emit lineage events with matching resource keys.
 
@@ -46,7 +46,7 @@ Verified incidents appear in the dashboard's **Incident memory** search and `GET
 
 ## Release boundaries
 
-This release supports SQLite and PostgreSQL, uses configured bearer tokens, and a default simulated rollback. It has been tested with synthetic incident replay and fixture responses for Flink, Prometheus, and the reasoning provider. The broader development plan includes direct Kafka and Kubernetes integrations, live cluster validation, additional rollback and restart executors, scheduled verification windows, semantic retrieval, SSO, high availability, and staging and pilot rollout.
+This release supports SQLite and PostgreSQL, uses configured bearer tokens, and a default simulated rollback. It has been tested with synthetic incident replay and fixture responses for Flink, Prometheus, and the reasoning provider. The broader development plan includes direct Kubernetes monitoring integrations, live cluster validation, additional rollback and restart executors, scheduled verification windows, semantic retrieval, SSO, high availability, and staging and pilot rollout.
 
 ## Kubernetes image rollback in staging
 
@@ -64,3 +64,5 @@ This executor restores an image digest. It does not restore other Deployment set
 Set `SENTINEL_DATABASE_URL` to a PostgreSQL connection string to use a shared database. For production connections configure TLS with certificate verification through the DSN. Sentinel initializes its tables, the audit trigger, and indexes on startup. Use a dedicated database or schema. Startup migrations require ownership of the application's tables and trigger, and ordinary operations use tenant-scoped queries. Existing SQLite installations continue to use their database when the DSN is unset. Setting the DSN selects a different store and does not copy existing SQLite records.
 
 The CI suite runs against both SQLite and a PostgreSQL service. For a disposable local PostgreSQL database, set `SENTINEL_TEST_POSTGRES` to its DSN when running the tests. The fixture creates and drops one temporary schema per test.
+
+The native Kafka monitor uses committed group offsets and partition high watermarks. It requires topic and consumer-group describe permissions and rejects missing offsets instead of pretending an uninitialized group has zero lag. Set `client_config_env` to the name of an environment variable holding librdkafka connection options, such as SASL and TLS settings. The collector uses a read-only AdminClient and does not change offsets. For a disposable broker integration test, set `SENTINEL_TEST_KAFKA` to its bootstrap address.

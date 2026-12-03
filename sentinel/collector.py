@@ -47,7 +47,7 @@ class Endpoint(BaseModel):
         return request_json(str(self.url).rstrip("/") + path, token, data)
 
 
-class Monitor(Endpoint):
+class Monitor(BaseModel):
     pipeline: str = Field(min_length=1, max_length=200)
     resource: str = Field(min_length=1, max_length=200)
 
@@ -61,7 +61,7 @@ class Monitor(Endpoint):
         }
 
 
-class Prometheus(Monitor):
+class Prometheus(Monitor, Endpoint):
     kind: Literal["prometheus"]
     source: Literal["kafka", "flink", "kubernetes", "iceberg"]
     metric: Literal["consumer_lag", "backpressure", "checkpoint_failures", "pod_restarts", "freshness_delay"]
@@ -84,7 +84,7 @@ class Prometheus(Monitor):
         yield self.signal(self.source, self.metric, self.threshold, float(sample[1]), observed)
 
 
-class Flink(Monitor):
+class Flink(Monitor, Endpoint):
     kind: Literal["flink"]
     job_id: str = Field(pattern=r"^[0-9a-fA-F]{32}$")
     checkpoint_failure_threshold: int = Field(default=0, ge=0)
@@ -112,10 +112,44 @@ class Flink(Monitor):
             yield self.signal("flink", "backpressure", self.backpressure_threshold, max(ratios), observed)
 
 
+class Kafka(Monitor):
+    kind: Literal["kafka"]
+    bootstrap_servers: str
+    group: str
+    topic: str
+    threshold: int = Field(ge=0)
+    client_config_env: str | None = None
+
+    def poll(self, observed):
+        from confluent_kafka import ConsumerGroupTopicPartitions, KafkaException, TopicPartition
+        from confluent_kafka.admin import AdminClient, OffsetSpec
+
+        options = json.loads(os.environ[self.client_config_env]) if self.client_config_env else {}
+        client = AdminClient({**options, "bootstrap.servers": self.bootstrap_servers})
+        try:
+            metadata = client.list_topics(timeout=10)
+            topic = metadata.topics.get(self.topic)
+            if not topic or topic.error or not topic.partitions:
+                raise ValueError("Kafka topic metadata is unavailable")
+            group = ConsumerGroupTopicPartitions(self.group)
+            committed = client.list_consumer_group_offsets([group], request_timeout=10)[self.group].result(11)
+            offsets = {item.partition: item.offset for item in committed.topic_partitions
+                       if item.topic == self.topic and not item.error and item.offset >= 0}
+            if set(offsets) != set(topic.partitions):
+                raise ValueError("Kafka group has no committed offset for one or more partitions")
+            requested = {TopicPartition(self.topic, index): OffsetSpec.latest() for index in offsets}
+            latest = client.list_offsets(requested, request_timeout=10)
+            lag = sum(max(0, future.result(11).offset - offsets[partition.partition])
+                      for partition, future in latest.items())
+        except KafkaException as error:
+            raise ValueError("Kafka offset query failed") from error
+        yield self.signal("kafka", "consumer_lag", self.threshold, lag, observed)
+
+
 class Settings(BaseModel):
     sentinel: Endpoint
     interval_seconds: float = Field(default=30, ge=1, allow_inf_nan=False)
-    monitors: list[Annotated[Prometheus | Flink, Field(discriminator="kind")]] = Field(min_length=1)
+    monitors: list[Annotated[Prometheus | Flink | Kafka, Field(discriminator="kind")]] = Field(min_length=1)
 
 
 def collect(settings):
