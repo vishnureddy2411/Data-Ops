@@ -55,18 +55,30 @@ jobs:
             dataops-sentinel-0.4.0.tar.gz.sha256
           if-no-files-found: error
           compression-level: 0
+  verify-release-archive:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
       - uses: actions/download-artifact@v4
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        id: archive
+        continue-on-error: true
+        with:
+          name: dataops-sentinel-0.4.0
+          path: release-readback
+      - name: Wait before retrying an unavailable archive
+        if: steps.archive.outcome == 'failure'
+        run: sleep 10
+      - uses: actions/download-artifact@v4
+        if: steps.archive.outcome == 'failure'
         with:
           name: dataops-sentinel-0.4.0
           path: release-readback
       - name: Verify the uploaded archive
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         working-directory: release-readback
         run: |
           sha256sum -c dataops-sentinel-0.4.0.tar.gz.sha256
           gzip -t dataops-sentinel-0.4.0.tar.gz
-          docker image rm dataops-sentinel:0.4.0
           docker load -i dataops-sentinel-0.4.0.tar.gz
           docker run --rm --entrypoint python dataops-sentinel:0.4.0 -c 'from sentinel.app import app; assert app.version == "0.4.0"'
   kubernetes-smoke:
