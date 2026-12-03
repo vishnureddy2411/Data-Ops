@@ -1,0 +1,231 @@
+import os
+from concurrent.futures import ThreadPoolExecutor
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from sentinel.app import app
+from sentinel.storage import database
+
+
+class IncidentFixture(TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        test_url = os.getenv("SENTINEL_TEST_POSTGRES")
+        database_url = ""
+        if test_url:
+            import psycopg
+            from psycopg import sql
+            from psycopg.conninfo import make_conninfo
+
+            schema = "sentinel_test_" + uuid4().hex
+            with psycopg.connect(test_url) as connection:
+                connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+
+            def drop_schema():
+                with psycopg.connect(test_url) as connection:
+                    connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+            self.addCleanup(drop_schema)
+            database_url = make_conninfo(test_url, options=f"-csearch_path={schema}")
+        self.enterContext(patch.dict(os.environ, {
+            "SENTINEL_DATABASE_URL": database_url,
+            "SENTINEL_DB": str(Path(directory) / "tests.db"),
+            "SENTINEL_DEMO": "1",
+            "SENTINEL_ACCOUNTS": """{
+               "viewer":{"tenant":"sandbox","actor":"viewer","role":"viewer"},
+               "other":{"tenant":"other","actor":"second","role":"operator"}
+            }""",
+        }))
+        self.client = self.enterContext(TestClient(app))
+        self.client.headers["Authorization"] = "Bearer sentinel-demo-local"
+        result = self.client.post("/api/demo/incident")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.incident = f"/api/incidents/{result.json()['incident_id']}"
+
+    def post(self, operation, expected):
+        response = self.client.post(f"{self.incident}/{operation}")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], expected)
+
+    def signal(self, source, signal, resource, value, threshold, event_id):
+        payload = dict(source=source, signal=signal, resource=resource, value=value,
+                       threshold=threshold, event_id=event_id, pipeline="payments-enrichment",
+                       timestamp=datetime.now(UTC).isoformat())
+        response = self.client.post("/api/evidence", json=payload)
+        self.assertEqual(response.status_code, 202, response.text)
+        return payload
+
+
+class Workflow(IncidentFixture):
+    def test_demo_recovers_and_can_replay(self):
+        self.assertEqual(self.client.get("/").status_code, 200)
+        self.assertEqual(self.client.get("/static/app.js").status_code, 200)
+        before = self.client.get(self.incident).json()
+        self.assertEqual(len(before["evidence"]), 4)
+        self.assertEqual(before["evidence"][0]["signal"], "deployment")
+        self.assertIn("dashboard/Payments health", before["impact"])
+        self.assertEqual(len(before["hypotheses"][0]["evidence"]), 2)
+        self.assertEqual(self.client.post(self.incident + "/execute").status_code, 409)
+        self.post("plan", "awaiting_approval")
+        self.post("approve", "approved")
+        self.post("execute", "verifying")
+        self.post("execute", "verifying")
+        self.assertEqual(self.client.post(self.incident + "/verify").status_code, 409)
+        self.assertEqual(self.client.post("/api/demo/recovery").status_code, 200)
+        self.assertEqual(self.client.post("/api/demo/recovery").status_code, 200)
+        self.post("verify", "resolved")
+        self.post("verify", "resolved")
+        result = self.client.get(self.incident).json()
+        self.assertEqual(len(result["audit"]), 5)
+        self.assertEqual(len(result["evidence"]), 10)
+        memory = self.client.get("/api/memory", params={"q": "deployment"}).json()
+        self.assertEqual([item["incident"] for item in memory], [result["id"]])
+        self.assertEqual(self.client.get("/api/memory", params={"q": "%"}).json(), [])
+        self.client.headers["Authorization"] = "Bearer other"
+        self.assertEqual(self.client.get("/api/memory").json(), [])
+        self.client.headers["Authorization"] = "Bearer sentinel-demo-local"
+        new_incident = self.client.post("/api/demo/incident").json()["incident_id"]
+        self.assertNotEqual(new_incident, result["id"])
+        related = self.client.get(f"/api/incidents/{new_incident}").json()["related_recoveries"]
+        self.assertEqual([entry["incident"] for entry in related], [result["id"]])
+
+    def test_role_and_tenant_boundaries(self):
+        self.post("plan", "awaiting_approval")
+        self.client.headers["Authorization"] = "Bearer viewer"
+        self.assertEqual(self.client.get(self.incident).status_code, 200)
+        self.assertEqual(self.client.post(self.incident + "/approve").status_code, 403)
+        self.client.headers["Authorization"] = "Bearer other"
+        self.assertEqual(self.client.get("/api/incidents").json(), [])
+        self.assertEqual(self.client.get(self.incident).status_code, 404)
+        self.assertEqual(self.client.post(self.incident + "/approve").status_code, 404)
+        del self.client.headers["Authorization"]
+        self.assertEqual(self.client.get("/api/incidents").status_code, 401)
+
+    def test_stale_revision_returns_to_investigation(self):
+        self.post("plan", "awaiting_approval")
+        self.post("approve", "approved")
+        self.signal("git", "deployment", "k8s/payments-enrichment", 32, 0, "new-deploy")
+        self.post("execute", "investigating")
+        self.assertEqual(self.client.get(self.incident).json()["actions"][0]["state"], "stale")
+
+    def test_failed_verification_and_event_deduplication(self):
+        self.post("plan", "awaiting_approval")
+        self.post("approve", "approved")
+        self.post("execute", "verifying")
+        signal = self.signal("kafka", "consumer_lag", "kafka/payments.raw", 25000, 10000, "persistent-lag")
+        self.assertEqual(self.client.post("/api/evidence", json=signal).status_code, 202)
+        self.assertEqual(self.client.post("/api/evidence", json={**signal, "value": 0}).status_code, 409)
+        self.post("verify", "investigating")
+        result = self.client.get(self.incident).json()
+        self.assertEqual(len(result["evidence"]), 5)
+        self.assertEqual(result["actions"][0]["state"], "failed")
+
+    def test_advisory_analysis_requires_valid_evidence_and_is_audited(self):
+        result = {"hypotheses": [{"title": "Recent deployment", "explanation": "Timing aligns",
+                                  "evidence": ["fabricated"]}]}
+        with patch.dict(os.environ, {"SENTINEL_REASONING_KEY": "test", "SENTINEL_REASONING_MODEL": "test"}):
+            with patch("sentinel.reasoning.request_json") as provider:
+                import json
+
+                def response(*_):
+                    return {"choices": [{"message": {"content": json.dumps(result)}}]}
+
+                provider.side_effect = response
+                self.assertEqual(self.client.post(self.incident + "/analyze").status_code, 502)
+                result["hypotheses"][0]["evidence"] = ["demo-1-deployment"]
+                self.assertEqual(self.client.post(self.incident + "/analyze").status_code, 200)
+        detail = self.client.get(self.incident).json()
+        self.assertEqual(detail["advisory"]["hypotheses"], result["hypotheses"])
+        self.assertEqual(detail["status"], "investigating")
+        self.assertEqual(detail["audit"][-1]["event"], "Generated advisory diagnosis")
+
+    def test_concurrent_ingestion_groups_incident_and_audit_is_append_only(self):
+        observed = datetime.now(UTC).isoformat()
+        payload = dict(source="kafka", signal="consumer_lag", resource="kafka/topic", value=12500,
+                       threshold=10000, pipeline="separate-pipeline", timestamp=observed)
+
+        def send(index):
+            return self.client.post("/api/evidence", json={**payload, "event_id": f"parallel-{index}"})
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            responses = list(pool.map(send, range(12)))
+        self.assertEqual([response.status_code for response in responses], [202] * 12)
+        self.assertEqual(len({response.json()["incident_id"] for response in responses}), 1)
+        with self.assertRaisesRegex(Exception, "append-only"):
+            with database() as db:
+                db.execute("DELETE FROM audit")
+
+    def test_background_verification_waits_for_healthy_window_and_times_out(self):
+        from sentinel.app import verify_pending
+
+        self.post("plan", "awaiting_approval")
+        self.post("approve", "approved")
+        self.post("execute", "verifying")
+        self.assertEqual(self.client.post("/api/demo/recovery").status_code, 200)
+        with patch.dict(os.environ, {"SENTINEL_VERIFY_MIN_SECONDS": "15"}):
+            verify_pending()
+        self.assertEqual(self.client.get(self.incident).json()["status"], "verifying")
+        with database() as db:
+            db.execute("UPDATE actions SET executed=? WHERE tenant=?",
+                       ("2020-01-01T00:00:00+00:00", "sandbox"))
+        with patch.dict(os.environ, {"SENTINEL_VERIFY_TIMEOUT_SECONDS": "30"}):
+            verify_pending()
+        detail = self.client.get(self.incident).json()
+        self.assertEqual(detail["status"], "investigating")
+        self.assertEqual(detail["audit"][-1]["actor"], "sentinel-verifier")
+        self.assertEqual(detail["audit"][-1]["event"], "Recovery verification timed out")
+
+    def test_metrics_report_tenant_scoped_counts(self):
+        self.assertEqual(self.client.get("/ready").json(), {"status": "ready"})
+        self.assertIn('sentinel_incidents{status="investigating"} 1', self.client.get("/api/metrics").text)
+        self.client.headers["Authorization"] = "Bearer other"
+        self.assertIn('sentinel_incidents{status="investigating"} 0', self.client.get("/api/metrics").text)
+        del self.client.headers["Authorization"]
+        self.assertEqual(self.client.get("/api/metrics").status_code, 401)
+
+    def test_slack_notifications_are_retried_and_sent_once_after_success(self):
+        from urllib.error import URLError
+
+        from sentinel.notifications import flush
+
+        with patch.dict(os.environ, {
+            "SENTINEL_SLACK_WEBHOOKS": '{"sandbox":"SLACK_TEST"}',
+            "SLACK_TEST": "https://hooks.slack.com/services/test",
+        }), patch("sentinel.notifications.deliver") as deliver:
+            self.post("plan", "awaiting_approval")
+            self.post("plan", "awaiting_approval")
+            deliver.side_effect = URLError("timeout")
+            with self.assertLogs("sentinel.notifications", "WARNING"):
+                flush()
+            flush()
+            self.assertEqual(deliver.call_count, 1)
+            with database() as db:
+                db.execute("UPDATE notification_outbox SET due=?", ("2020-01-01T00:00:00+00:00",))
+            deliver.side_effect = None
+            flush()
+            flush()
+            self.assertEqual(deliver.call_count, 2)
+            self.assertEqual(deliver.call_args.args[1]["event"], "awaiting_approval")
+
+    def test_semantic_search_only_uses_the_current_tenant_index(self):
+        self.post("plan", "awaiting_approval")
+        self.post("approve", "approved")
+        self.post("execute", "verifying")
+        self.assertEqual(self.client.post("/api/demo/recovery").status_code, 200)
+        self.post("verify", "resolved")
+        response = {"data": [{"index": 0, "embedding": [3, 4]}]}
+        with patch.dict(os.environ, {"SENTINEL_EMBEDDING_KEY": "test", "SENTINEL_EMBEDDING_MODEL": "test"}), \
+                patch("sentinel.embeddings.request_json", return_value=response) as provider:
+            self.assertEqual(self.client.post("/api/memory/index").json(), {"indexed": 1})
+            self.assertEqual(self.client.post("/api/memory/index").json(), {"indexed": 0})
+            results = self.client.get("/api/memory/semantic?q=slowdown").json()
+            self.assertEqual(results[0]["similarity"], 1)
+            self.client.headers["Authorization"] = "Bearer other"
+            self.assertEqual(self.client.get("/api/memory/semantic?q=slowdown").json(), [])
+            self.assertEqual(provider.call_count, 2)

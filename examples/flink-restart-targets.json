@@ -1,0 +1,12 @@
+[
+  {
+    "tenant": "sandbox",
+    "pipeline": "payments-enrichment",
+    "resource": "flink/payments-enrichment",
+    "cluster": "https://kube-api.example.com",
+    "token_env": "SENTINEL_FLINK_RESTART_KUBE_TOKEN",
+    "namespace": "staging",
+    "deployment": "payments-flink",
+    "upgrade_mode": "savepoint"
+  }
+]

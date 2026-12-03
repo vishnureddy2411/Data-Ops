@@ -1,0 +1,85 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: sentinel-test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: python -m unittest discover -s tests -v
+      - name: Start Kafka test broker
+        run: |
+          docker run -d --name sentinel-kafka-test -p 127.0.0.1:59092:9092 \
+            -e KAFKA_PROCESS_ROLES=broker,controller -e KAFKA_NODE_ID=1 \
+            -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+            -e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 \
+            -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT \
+            -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:59092 \
+            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 apache/kafka-native:4.0.0
+      - run: python -m unittest discover -s tests -v
+        env:
+          SENTINEL_TEST_KAFKA: 127.0.0.1:59092
+          SENTINEL_TEST_POSTGRES: postgresql://postgres:sentinel-test-only@localhost:5432/postgres
+      - run: python -m scripts.benchmark --pipelines 24 --workers 4
+      - run: docker build -t dataops-sentinel .
+  kubernetes-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - uses: helm/kind-action@v1.12.0
+        with:
+          cluster_name: sentinel-ci
+      - run: pip install -r requirements-dev.txt
+      - run: kubectl apply --dry-run=server -k deploy/k8s
+      - run: bash scripts/kubernetes-smoke.sh
+  flink-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: bash scripts/flink-smoke.sh
+  flink-operator-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - uses: helm/kind-action@v1.12.0
+        with:
+          cluster_name: sentinel-flink-ci
+      - run: pip install -r requirements-dev.txt
+      - run: bash scripts/flink-operator-smoke.sh
+      - if: failure()
+        run: |
+          kubectl get pods -A
+          kubectl -n flink-staging describe flinkdeployment sentinel-job
+          kubectl logs deployment/flink-kubernetes-operator --tail=80
