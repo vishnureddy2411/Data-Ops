@@ -46,7 +46,7 @@ Verified incidents appear in the dashboard's **Incident memory** search and `GET
 
 ## Release boundaries
 
-This release supports SQLite and PostgreSQL, uses configured bearer tokens, and a default simulated rollback. It has been tested with synthetic incident replay and fixture responses for Flink, Prometheus, and the reasoning provider. The broader development plan includes direct Kubernetes monitoring integrations, live cluster validation, additional rollback and restart executors, semantic retrieval, interactive SSO, high availability, and staging and pilot rollout.
+This release supports SQLite and PostgreSQL, uses configured bearer tokens, and a default simulated rollback. It has been tested with synthetic incident replay and fixture responses for Flink, Prometheus, and the reasoning provider. The broader development plan includes direct Kubernetes monitoring integrations, live cluster validation, additional rollback and restart executors, interactive SSO, high availability, and staging and pilot rollout.
 
 ## Kubernetes image rollback in staging
 
@@ -85,7 +85,7 @@ A collector monitor with `kind: kubernetes` can read a named Deployment and its 
 
 ## Slack status notifications
 
-To enable outbound Slack alerts, set `SENTINEL_SLACK_WEBHOOKS` to a JSON mapping from tenant names to the environment variable names holding their Slack incoming webhook URLs. For example, `{"payments":"PAYMENTS_SLACK_WEBHOOK"}` looks up the URL through `PAYMENTS_SLACK_WEBHOOK`. New incidents, approval requests, returns to investigation, and resolved incidents are added to an outbox in the same database transaction. The worker retries failed deliveries up to eight attempts. Slack alerts link the notification to an incident number. Approvals remain in the authenticated dashboard and API. Delivery is at least once, so Slack may receive a duplicate if a delivery succeeds just before the database transaction is interrupted.
+To enable outbound Slack alerts, set `SENTINEL_SLACK_WEBHOOKS` to a JSON mapping from tenant names to the environment variable names holding their Slack incoming webhook URLs. For example, `{"payments":"PAYMENTS_SLACK_WEBHOOK"}` looks up the URL through `PAYMENTS_SLACK_WEBHOOK`. New incidents, approval requests, returns to investigation, and resolved incidents are added to an outbox in the same database transaction. The worker retries failed deliveries up to eight attempts. Slack alerts identify the incident number. Approvals remain in the authenticated dashboard and API. Delivery is at least once, so Slack may receive a duplicate if a delivery succeeds just before the database transaction is interrupted.
 
 Incident details also show similar verified recoveries from the tenant's recent history. This uses overlap of breached signal types and sources, with up to three matches. It runs without an embedding provider.
 
@@ -94,3 +94,5 @@ For shared staging, use the Kustomize base in `deploy/k8s` with an environment-s
 For Iceberg freshness, add a monitor with `kind: iceberg`, the REST catalog base `url`, a `namespace` array such as `["analytics","payments"]`, `table`, and `freshness_threshold_seconds`. Use the optional catalog `prefix` and read-only `token_env` where needed. The collector compares the current snapshot's commit time with the poll time and treats an unavailable timestamp as missing data.
 
 For opt-in semantic memory, configure `SENTINEL_EMBEDDING_KEY` and `SENTINEL_EMBEDDING_MODEL` where policy permits sending incident summaries and search terms to the configured embedding provider. The default is the OpenAI embeddings API, with `SENTINEL_EMBEDDING_URL` available for a trusted compatible endpoint. An operator indexes up to 20 previously resolved incidents per call to `POST /api/memory/index`. `GET /api/memory/semantic?q=...` ranks up to 500 recent indexed records for that tenant and model by cosine similarity. The default dashboard search remains local keyword search. Changing embedding models requires indexing again.
+
+See the [architecture and implementation status](docs/architecture.md) for module coverage and the remaining technical-plan milestones.

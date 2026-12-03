@@ -50,6 +50,7 @@ jobs:
         with:
           cluster_name: sentinel-ci
       - run: pip install -r requirements-dev.txt
+      - run: kubectl apply --dry-run=server -k deploy/k8s
       - run: bash scripts/kubernetes-smoke.sh
   flink-smoke:
     runs-on: ubuntu-latest
