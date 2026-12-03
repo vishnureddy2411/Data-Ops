@@ -1,8 +1,7 @@
 import json
 import os
 import secrets
-import sqlite3
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
@@ -17,6 +16,7 @@ from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstra
 
 from .kubernetes import target_for
 from .reasoning import analyze
+from .storage import database
 
 ROOT = Path(__file__).parent
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -29,23 +29,12 @@ def now():
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
-@contextmanager
-def database():
-    connection = sqlite3.connect(os.getenv("SENTINEL_DB", "sentinel.db"), timeout=10)
-    try:
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        with connection:
-            yield connection
-    finally:
-        connection.close()
-
-
 @asynccontextmanager
 async def lifespan(_app):
     with database() as db:
-        db.executescript((ROOT / "schema.sql").read_text())
-        db.execute("BEGIN IMMEDIATE")
+        db.migrate()
+        if not db.postgres:
+            db.lock("")
         completed = db.execute(
             """SELECT i.*, a.kind FROM incidents i JOIN actions a
                ON a.tenant=i.tenant AND a.incident=i.id AND a.cycle=i.cycle
@@ -149,13 +138,13 @@ def ingest(db, account, item):
     if active and observed < (datetime.fromisoformat(active["opened"]) - CONTEXT_WINDOW).isoformat(timespec="microseconds"):
         incident = None
     resolved = db.execute(
-        "SELECT MAX(updated) FROM incidents WHERE tenant=? AND pipeline=? AND status='resolved'",
+        "SELECT MAX(updated) AS resolved_at FROM incidents WHERE tenant=? AND pipeline=? AND status='resolved'",
         (tenant, item.pipeline),
-    ).fetchone()[0]
+    ).fetchone()["resolved_at"]
     if (not active and (not resolved or observed > resolved)
             and item.signal in HEALTH_SIGNALS and item.value > item.threshold):
-        incident = db.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM incidents WHERE tenant=?",
-                              (tenant,)).fetchone()[0]
+        incident = db.execute("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM incidents WHERE tenant=?",
+                              (tenant,)).fetchone()["next_id"]
         db.execute("INSERT INTO incidents VALUES (?,?,?,?,?,?,0)",
                    (tenant, incident, item.pipeline, "investigating", observed, now()))
         db.execute("""UPDATE evidence SET incident=? WHERE tenant=? AND pipeline=? AND incident IS NULL
@@ -195,8 +184,8 @@ def hypotheses(records):
 def impact(db, tenant, starting_points):
     edges = db.execute("SELECT upstream,downstream FROM lineage WHERE tenant=?", (tenant,))
     graph = {}
-    for upstream, downstream in edges:
-        graph.setdefault(upstream, set()).add(downstream)
+    for edge in edges:
+        graph.setdefault(edge["upstream"], set()).add(edge["downstream"])
     visited = set(starting_points)
     pending = list(visited)
     while pending:
@@ -248,7 +237,7 @@ def session(account: Identity):
 def receive_evidence(item: Signal, account: Identity):
     require(account, "operator", "collector")
     with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+        db.lock(account["tenant"])
         return {"incident_id": ingest(db, account, item)}
 
 
@@ -258,7 +247,7 @@ def receive_lineage(event: LineageEvent, account: Identity):
     pairs = [(item.key, event.job.key) for item in event.inputs]
     pairs += [(event.job.key, item.key) for item in event.outputs]
     with database() as db:
-        db.executemany("INSERT OR IGNORE INTO lineage VALUES (?,?,?)",
+        db.executemany("INSERT INTO lineage VALUES (?,?,?) ON CONFLICT DO NOTHING",
                        [(account["tenant"], source, target) for source, target in pairs])
     return {"edges_received": len(pairs)}
 
@@ -316,7 +305,7 @@ def generate_analysis(incident: int, account: Identity):
         raise HTTPException(502, "Reasoning provider returned no valid evidence-linked diagnosis")
     generated = now()
     with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+        db.lock(tenant)
         if timeline(db, tenant, incident) != evidence:
             raise HTTPException(409, "Evidence changed during analysis. Retry against the latest timeline.")
         db.execute(
@@ -341,7 +330,7 @@ def plan(incident: int, account: Identity, live: bool = False):
     require(account, "operator")
     tenant = account["tenant"]
     with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+        db.lock(tenant)
         entry = get_incident(db, tenant, incident)
         if entry["status"] == "awaiting_approval":
             pending = db.execute("SELECT kind FROM actions WHERE tenant=? AND incident=? AND cycle=?",
@@ -383,7 +372,7 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
     require(account, "operator")
     tenant = account["tenant"]
     with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+        db.lock(tenant)
         entry = get_incident(db, tenant, incident)
         key = (tenant, incident, entry["cycle"])
         action = db.execute("SELECT * FROM actions WHERE tenant=? AND incident=? AND cycle=?", key).fetchone()
@@ -488,7 +477,7 @@ def demo(scenario: Literal["incident", "recovery"], account: Identity):
     kafka = "kafka/payments.raw"
     flink = "flink/payments-enrichment"
     with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+        db.lock(tenant)
         entry = db.execute("SELECT * FROM incidents WHERE tenant=? AND pipeline=? ORDER BY id DESC LIMIT 1",
                            (tenant, pipeline)).fetchone()
         if scenario == "recovery":
@@ -525,7 +514,7 @@ def demo(scenario: Literal["incident", "recovery"], account: Identity):
             incident = ingest(db, account, Signal(
                 event_id=f"demo-{sequence}-{signal}", pipeline=pipeline, source=source, signal=signal,
                 resource=resource, timestamp=timestamp, value=value, threshold=threshold))
-        db.executemany("INSERT OR IGNORE INTO lineage VALUES (?,?,?)", [
+        db.executemany("INSERT INTO lineage VALUES (?,?,?) ON CONFLICT DO NOTHING", [
             (tenant, kafka, flink), (tenant, flink, "iceberg/payments.enriched"),
             (tenant, "iceberg/payments.enriched", "dashboard/Payments health"),
         ])

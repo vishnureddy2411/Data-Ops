@@ -1,4 +1,3 @@
-PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS incidents (
     tenant TEXT, id INTEGER, pipeline TEXT NOT NULL, status TEXT NOT NULL,
     opened TEXT NOT NULL, updated TEXT NOT NULL, cycle INTEGER NOT NULL DEFAULT 0,
@@ -9,7 +8,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_pipeline
 CREATE TABLE IF NOT EXISTS evidence (
     tenant TEXT, event_id TEXT, incident INTEGER, pipeline TEXT NOT NULL,
     timestamp TEXT NOT NULL, source TEXT NOT NULL, signal TEXT NOT NULL,
-    resource TEXT NOT NULL, value REAL NOT NULL, threshold REAL NOT NULL,
+    resource TEXT NOT NULL, value DOUBLE PRECISION NOT NULL, threshold DOUBLE PRECISION NOT NULL,
     PRIMARY KEY (tenant,event_id),
     FOREIGN KEY (tenant,incident) REFERENCES incidents(tenant,id)
 );
@@ -25,17 +24,6 @@ CREATE TABLE IF NOT EXISTS actions (
     PRIMARY KEY (tenant,incident,cycle),
     FOREIGN KEY (tenant,incident) REFERENCES incidents(tenant,id)
 );
-CREATE TABLE IF NOT EXISTS audit (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL,
-    incident INTEGER NOT NULL, timestamp TEXT NOT NULL, actor TEXT NOT NULL,
-    event TEXT NOT NULL,
-    FOREIGN KEY (tenant,incident) REFERENCES incidents(tenant,id)
-);
-CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
-BEGIN SELECT RAISE(ABORT,'audit is append-only'); END;
-CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
-BEGIN SELECT RAISE(ABORT,'audit is append-only'); END;
-
 CREATE TABLE IF NOT EXISTS incident_memory (
     tenant TEXT, incident INTEGER, pipeline TEXT NOT NULL, resolved TEXT NOT NULL,
     diagnosis TEXT NOT NULL, action TEXT NOT NULL, evidence TEXT NOT NULL,

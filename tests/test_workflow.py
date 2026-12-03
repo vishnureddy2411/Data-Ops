@@ -1,19 +1,40 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
 from sentinel.app import app
+from sentinel.storage import database
 
 
 class IncidentFixture(TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
+        test_url = os.getenv("SENTINEL_TEST_POSTGRES")
+        database_url = ""
+        if test_url:
+            import psycopg
+            from psycopg import sql
+            from psycopg.conninfo import make_conninfo
+
+            schema = "sentinel_test_" + uuid4().hex
+            with psycopg.connect(test_url) as connection:
+                connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+
+            def drop_schema():
+                with psycopg.connect(test_url) as connection:
+                    connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+            self.addCleanup(drop_schema)
+            database_url = make_conninfo(test_url, options=f"-csearch_path={schema}")
         self.enterContext(patch.dict(os.environ, {
+            "SENTINEL_DATABASE_URL": database_url,
             "SENTINEL_DB": str(Path(directory) / "tests.db"),
             "SENTINEL_DEMO": "1",
             "SENTINEL_ACCOUNTS": """{
@@ -120,3 +141,19 @@ class Workflow(IncidentFixture):
         self.assertEqual(detail["advisory"]["hypotheses"], result["hypotheses"])
         self.assertEqual(detail["status"], "investigating")
         self.assertEqual(detail["audit"][-1]["event"], "Generated advisory diagnosis")
+
+    def test_concurrent_ingestion_groups_incident_and_audit_is_append_only(self):
+        observed = datetime.now(UTC).isoformat()
+        payload = dict(source="kafka", signal="consumer_lag", resource="kafka/topic", value=12500,
+                       threshold=10000, pipeline="separate-pipeline", timestamp=observed)
+
+        def send(index):
+            return self.client.post("/api/evidence", json={**payload, "event_id": f"parallel-{index}"})
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            responses = list(pool.map(send, range(12)))
+        self.assertEqual([response.status_code for response in responses], [202] * 12)
+        self.assertEqual(len({response.json()["incident_id"] for response in responses}), 1)
+        with self.assertRaisesRegex(Exception, "append-only"):
+            with database() as db:
+                db.execute("DELETE FROM audit")

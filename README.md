@@ -46,7 +46,7 @@ Verified incidents appear in the dashboard's **Incident memory** search and `GET
 
 ## Release boundaries
 
-This release uses SQLite, configured bearer tokens, and a default simulated rollback. It has been tested with synthetic incident replay and fixture responses for Flink, Prometheus, and the reasoning provider. The broader development plan includes PostgreSQL, direct Kafka and Kubernetes integrations, live cluster validation, additional rollback and restart executors, scheduled verification windows, semantic retrieval, SSO, high availability, and staging and pilot rollout.
+This release supports SQLite and PostgreSQL, uses configured bearer tokens, and a default simulated rollback. It has been tested with synthetic incident replay and fixture responses for Flink, Prometheus, and the reasoning provider. The broader development plan includes direct Kafka and Kubernetes integrations, live cluster validation, additional rollback and restart executors, scheduled verification windows, semantic retrieval, SSO, high availability, and staging and pilot rollout.
 
 ## Kubernetes image rollback in staging
 
@@ -58,3 +58,9 @@ Live image rollback requires explicit configuration and is disabled in demo mode
 4. Use the verification operation after fresh readings arrive. It checks the Kubernetes rollout and then applies the telemetry criteria. An unconfirmed patch returns an error and records an audit entry. Repeat the same execution to reconcile the recorded operation marker before taking other action. A changed revision, image, or target policy stops or invalidates the plan.
 
 This executor restores an image digest. It does not restore other Deployment settings, Flink state, or Kafka offsets. Kubernetes contract tests cover the guarded patch, ambiguous outcomes, and verification. A live cluster test is still required before use.
+
+## PostgreSQL
+
+Set `SENTINEL_DATABASE_URL` to a PostgreSQL connection string to use a shared database. For production connections configure TLS with certificate verification through the DSN. Sentinel initializes its tables, the audit trigger, and indexes on startup. Use a dedicated database or schema. Startup migrations require ownership of the application's tables and trigger, and ordinary operations use tenant-scoped queries. Existing SQLite installations continue to use their database when the DSN is unset. Setting the DSN selects a different store and does not copy existing SQLite records.
+
+The CI suite runs against both SQLite and a PostgreSQL service. For a disposable local PostgreSQL database, set `SENTINEL_TEST_POSTGRES` to its DSN when running the tests. The fixture creates and drops one temporary schema per test.
