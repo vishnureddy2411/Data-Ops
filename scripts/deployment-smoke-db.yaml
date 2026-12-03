@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel-db
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sentinel-db
+  template:
+    metadata:
+      labels:
+        app: sentinel-db
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom:
+            - secretRef:
+                name: sentinel-db
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sentinel-db
+spec:
+  selector:
+    app: sentinel-db
+  ports:
+    - port: 5432
