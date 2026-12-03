@@ -46,4 +46,15 @@ Verified incidents appear in the dashboard's **Incident memory** search and `GET
 
 ## Release boundaries
 
-This release uses SQLite, configured bearer tokens, and a simulated rollback. It has been tested with synthetic incident replay and fixture responses for Flink, Prometheus, and the reasoning provider. The broader development plan includes PostgreSQL, direct Kafka and Kubernetes integrations, live cluster validation, real rollback and restart executors, scheduled verification windows, semantic retrieval, SSO, high availability, and staging and pilot rollout.
+This release uses SQLite, configured bearer tokens, and a default simulated rollback. It has been tested with synthetic incident replay and fixture responses for Flink, Prometheus, and the reasoning provider. The broader development plan includes PostgreSQL, direct Kafka and Kubernetes integrations, live cluster validation, additional rollback and restart executors, scheduled verification windows, semantic retrieval, SSO, high availability, and staging and pilot rollout.
+
+## Kubernetes image rollback in staging
+
+Live image rollback requires explicit configuration and is disabled in demo mode. It changes a single named container on a single allowlisted Deployment. It requires a previously observed deployment revision, the currently deployed image digest, and the approved previous image digest. The operator approves a plan tied to those exact values before any mutation. Start with a disposable staging namespace.
+
+1. Grant a dedicated Kubernetes identity only `get` and `patch` on the designated Deployment. See `examples/rollback-rbac.yaml`. Supply its token through the environment variable named by `token_env`. The Kubernetes API URL must use HTTPS with a trusted certificate.
+2. Populate `SENTINEL_ROLLBACK_TARGETS` with a JSON array shaped like `examples/rollback-targets.json`. Replace the placeholder names, endpoints, and digests. Keep demo mode disabled.
+3. Ingest the Deployment revision and breached pipeline telemetry. As the operator, send `POST /api/incidents/{id}/plan?live=true`, inspect the plan, then separately approve and execute it. The dashboard displays live plans and labels the approval and execution controls accordingly.
+4. Use the verification operation after fresh readings arrive. It checks the Kubernetes rollout and then applies the telemetry criteria. An unconfirmed patch returns an error and records an audit entry. Repeat the same execution to reconcile the recorded operation marker before taking other action. A changed revision, image, or target policy stops or invalidates the plan.
+
+This executor restores an image digest. It does not restore other Deployment settings, Flink state, or Kafka offsets. Kubernetes contract tests cover the guarded patch, ambiguous outcomes, and verification. A live cluster test is still required before use.

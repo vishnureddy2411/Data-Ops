@@ -7,13 +7,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.error import URLError
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, field_validator
 
+from .kubernetes import target_for
 from .reasoning import analyze
 
 ROOT = Path(__file__).parent
@@ -56,7 +58,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="DataOps Sentinel", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="DataOps Sentinel", version="0.3.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
@@ -335,13 +337,17 @@ def transition(db, account, entry, status, message):
 
 
 @app.post("/api/incidents/{incident}/plan")
-def plan(incident: int, account: Identity):
+def plan(incident: int, account: Identity, live: bool = False):
     require(account, "operator")
     tenant = account["tenant"]
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         entry = get_incident(db, tenant, incident)
         if entry["status"] == "awaiting_approval":
+            pending = db.execute("SELECT kind FROM actions WHERE tenant=? AND incident=? AND cycle=?",
+                                 (tenant, incident, entry["cycle"])).fetchone()
+            if (pending["kind"] == "kubernetes_image_rollback") != live:
+                raise HTTPException(409, "A different remediation plan is already awaiting approval")
             return {"status": entry["status"]}
         if entry["status"] != "investigating":
             raise HTTPException(409, "Only an investigating incident can be planned")
@@ -353,11 +359,23 @@ def plan(incident: int, account: Identity):
         expected = {"resource": candidate["target"], "revision": revision}
         if revision <= 0 or revision != int(revision):
             raise HTTPException(409, "A positive integer deployment revision is required")
+        kind = "simulate_rollback"
+        if live:
+            try:
+                target = target_for(tenant, entry["pipeline"], candidate["target"])
+            except ValueError:
+                raise HTTPException(503, "Rollback policy configuration is invalid")
+            if not target or os.getenv("SENTINEL_DEMO") == "1":
+                raise HTTPException(403, "This resource has no enabled Kubernetes rollback policy")
+            kind = "kubernetes_image_rollback"
+            expected.update({"binding": target.binding, "operation_id": uuid4().hex, "deployment": target.deployment,
+                             "namespace": target.namespace, "container": target.container,
+                             "current_image": target.current_image, "previous_image": target.previous_image})
         cycle = entry["cycle"] + 1
         db.execute("UPDATE incidents SET cycle=? WHERE tenant=? AND id=?", (cycle, tenant, incident))
         db.execute("INSERT INTO actions VALUES (?,?,?,?,?,NULL,NULL,?)",
-                   (tenant, incident, cycle, "simulate_rollback", "pending", json.dumps(expected)))
-        return transition(db, account, entry, "awaiting_approval", "Proposed simulated deployment rollback")
+                   (tenant, incident, cycle, kind, "pending", json.dumps(expected)))
+        return transition(db, account, entry, "awaiting_approval", f"Proposed {kind}")
 
 
 @app.post("/api/incidents/{incident}/{operation}")
@@ -374,24 +392,61 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
                   "execute": ("approved", "verifying", "simulated"),
                   "verify": ("verifying", "resolved", "verified")}
         required, next_status, action_state = states[operation]
+        live = action and action["kind"] == "kubernetes_image_rollback"
+        if live and operation == "execute":
+            action_state = "applied"
         if action and action["state"] == action_state:
             return {"status": entry["status"]}
         if not action or entry["status"] != required:
             raise HTTPException(409, f"Operation requires incident state {required}")
         message = {"approve": "Operator approved rollback simulation", "reject": "Operator rejected rollback simulation",
                    "execute": "Rollback simulated", "verify": "Post-action telemetry verified recovery"}[operation]
+        if live and operation in {"approve", "reject"}:
+            message = f"Operator {action_state} Kubernetes image rollback"
         if operation == "execute":
             expected = json.loads(action["expected"])
             latest = db.execute(
                 """SELECT value FROM evidence WHERE tenant=? AND signal='deployment' AND pipeline=? AND resource=?
                    ORDER BY timestamp DESC,event_id DESC LIMIT 1""",
                 (tenant, entry["pipeline"], expected["resource"])).fetchone()
-            if not latest or latest["value"] != expected["revision"]:
+            if live:
+                if os.getenv("SENTINEL_DEMO") == "1":
+                    raise HTTPException(403, "Kubernetes rollback is disabled in demo mode")
+                try:
+                    target = target_for(tenant, entry["pipeline"], expected["resource"])
+                    outcome = (target.apply(int(expected["revision"]), expected["operation_id"])
+                               if target and target.binding == expected["binding"] else "stale")
+                except (URLError, TimeoutError, ValueError, KeyError, TypeError):
+                    audit(db, tenant, incident, account["actor"],
+                          "Kubernetes rollback outcome unconfirmed; repeat execution to reconcile")
+                    return JSONResponse(status_code=502, content={
+                        "detail": "Kubernetes rollback outcome unconfirmed. Repeat execution to reconcile.",
+                    })
+                if outcome == "stale":
+                    next_status, action_state, message = "investigating", "stale", "Kubernetes deployment or policy changed"
+                else:
+                    message = "Kubernetes accepted the image rollback"
+            elif not latest or latest["value"] != expected["revision"]:
                 next_status, action_state, message = "investigating", "stale", "Deployment revision changed before simulation"
-            else:
+            if next_status == "verifying":
                 db.execute("UPDATE actions SET executed=? WHERE tenant=? AND incident=? AND cycle=?", (now(), *key))
         if operation == "verify":
-            next_status, action_state, message = verify(db, tenant, incident, action["executed"])
+            if live:
+                expected = json.loads(action["expected"])
+                try:
+                    target = target_for(tenant, entry["pipeline"], expected["resource"])
+                    rollout = (target.rollout_complete(expected["operation_id"])
+                               if target and target.binding == expected["binding"] else "stale")
+                except (URLError, TimeoutError, ValueError, KeyError, TypeError):
+                    raise HTTPException(502, "Kubernetes rollout status unavailable")
+                if rollout == "pending":
+                    raise HTTPException(409, "Waiting for the Kubernetes rollout to complete")
+                if rollout in {"stale", "failed"}:
+                    next_status, action_state, message = "investigating", rollout, f"Kubernetes rollout {rollout}"
+                else:
+                    next_status, action_state, message = verify(db, tenant, incident, action["executed"])
+            else:
+                next_status, action_state, message = verify(db, tenant, incident, action["executed"])
         db.execute("UPDATE actions SET state=?,actor=COALESCE(actor,?) WHERE tenant=? AND incident=? AND cycle=?",
                    (action_state, account["actor"] if operation == "approve" else None, *key))
         result = transition(db, account, entry, next_status, message)

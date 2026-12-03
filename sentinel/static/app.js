@@ -107,8 +107,15 @@ function renderIncident(incident) {
     verifying: [["Verify recovery", "verify"]],
   };
   const action = incident.actions[0];
-  if (action) heading.append(node("p", "Simulated rollback · " + action.expected.resource +
+  const live = action?.kind === "kubernetes_image_rollback";
+  if (live) {
+    choices.awaiting_approval[0][0] = "Approve image rollback";
+    choices.approved[0][0] = "Apply image rollback";
+  }
+  if (action) heading.append(node("p", (live ? "Kubernetes image rollback · " : "Simulated rollback · ") + action.expected.resource +
     " at revision " + action.expected.revision + " · " + label(action.state), "empty"));
+  if (live) heading.append(node("p", action.expected.namespace + "/" + action.expected.deployment +
+    " · " + action.expected.container + " → " + action.expected.previous_image, "muted"));
   if (user.role === "operator") {
     for (const [name, operation] of choices[incident.status] || []) {
       if (operation === "plan" && !incident.hypotheses.some((item) => item.target)) continue;

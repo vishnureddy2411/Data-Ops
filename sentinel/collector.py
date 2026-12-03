@@ -23,15 +23,15 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def request_json(url, token=None, data=None):
+def request_json(url, token=None, data=None, *, method=None, content_type="application/json"):
     headers = {"Accept": "application/json"}
     body = None
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if data is not None:
         body = json.dumps(data).encode()
-        headers["Content-Type"] = "application/json"
-    with build_opener(NoRedirect()).open(Request(url, data=body, headers=headers), timeout=10) as response:
+        headers["Content-Type"] = content_type
+    with build_opener(NoRedirect()).open(Request(url, data=body, headers=headers, method=method), timeout=10) as response:
         content = response.read(8_000_001)
         if len(content) > 8_000_000:
             raise ValueError("Endpoint response exceeds eight megabytes")

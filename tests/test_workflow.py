@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sentinel.app import app
 
 
-class Workflow(TestCase):
+class IncidentFixture(TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {
@@ -40,6 +40,8 @@ class Workflow(TestCase):
         self.assertEqual(response.status_code, 202, response.text)
         return payload
 
+
+class Workflow(IncidentFixture):
     def test_demo_recovers_and_can_replay(self):
         self.assertEqual(self.client.get("/").status_code, 200)
         self.assertEqual(self.client.get("/static/app.js").status_code, 200)
