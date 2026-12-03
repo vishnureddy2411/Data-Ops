@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, field_validator
 
 from .kubernetes import target_for
+from .notifications import queue as queue_notification, worker as notification_worker
 from .oidc import account_for, jwt
 from .reasoning import analyze
 from .storage import database
@@ -53,12 +54,17 @@ async def lifespan(_app):
     deadline = int(os.getenv("SENTINEL_VERIFY_TIMEOUT_SECONDS", "0"))
     if min(interval, minimum, deadline) < 0 or (deadline and deadline <= minimum):
         raise ValueError("Verification timing settings are inconsistent")
-    task = asyncio.create_task(verification_worker(interval)) if interval else None
+    tasks = []
+    if interval:
+        tasks.append(asyncio.create_task(verification_worker(interval)))
+    if os.getenv("SENTINEL_SLACK_WEBHOOKS"):
+        tasks.append(asyncio.create_task(notification_worker()))
     try:
         yield
     finally:
-        if task:
+        for task in tasks:
             task.cancel()
+        for task in tasks:
             with suppress(asyncio.CancelledError):
                 await task
 
@@ -173,6 +179,7 @@ def ingest(db, account, item):
                       AND timestamp>=? AND (signal='deployment' OR signal='pod_restarts')""",
                    (incident, tenant, item.pipeline, max(cutoff.isoformat(timespec="microseconds"), resolved or "")))
         audit(db, tenant, incident, "sentinel", "Incident detected from " + item.signal)
+        queue_notification(db, tenant, incident, item.pipeline, "investigating")
     db.execute("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?)",
                (tenant, item.event_id, incident, *fields))
     return incident
@@ -224,6 +231,28 @@ def remember(db, entry, action, resolved):
     db.execute("INSERT INTO incident_memory VALUES (?,?,?,?,?,?,?)",
                (entry["tenant"], entry["id"], entry["pipeline"], resolved,
                 diagnosis, action, json.dumps(evidence)))
+
+
+def related_recoveries(db, tenant, incident, records):
+    current = {(row["signal"], row["source"]) for row in records
+               if row["signal"] in HEALTH_SIGNALS and row["value"] > row["threshold"]}
+    if not current:
+        return []
+    memories = db.execute(
+        """SELECT incident,pipeline,diagnosis,action,resolved,evidence FROM incident_memory
+           WHERE tenant=? AND incident<>? ORDER BY resolved DESC LIMIT 200""",
+        (tenant, incident),
+    )
+    matches = []
+    for memory in memories:
+        past = {(row["signal"], row["source"]) for row in json.loads(memory["evidence"])
+                if row["signal"] in HEALTH_SIGNALS and row["value"] > row["threshold"]}
+        count = len(current & past)
+        if count:
+            summary = {key: memory[key] for key in ("incident", "pipeline", "diagnosis", "action", "resolved")}
+            summary["similarity"] = round(count / len(current | past), 3)
+            matches.append(summary)
+    return sorted(matches, key=lambda item: (item["similarity"], item["resolved"]), reverse=True)[:3]
 
 
 @app.get("/api/memory")
@@ -333,7 +362,8 @@ def detail(incident: int, account: Identity):
         return {**entry, "evidence": records, "hypotheses": hypotheses(records), "advisory": advisory,
                 "impact": impact(db, tenant, [event["resource"] for event in records
                                              if event["signal"] in HEALTH_SIGNALS]),
-                "actions": actions, "audit": history}
+                "actions": actions, "audit": history,
+                "related_recoveries": related_recoveries(db, tenant, incident, records)}
 
 
 @app.post("/api/incidents/{incident}/analyze")
@@ -370,6 +400,7 @@ def transition(db, account, entry, status, message):
     db.execute("UPDATE incidents SET status=?,updated=? WHERE tenant=? AND id=?",
                (status, now(), entry["tenant"], entry["id"]))
     audit(db, entry["tenant"], entry["id"], account["actor"], message)
+    queue_notification(db, entry["tenant"], entry["id"], entry["pipeline"], status)
     return {"status": status}
 
 

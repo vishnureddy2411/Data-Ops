@@ -38,3 +38,11 @@ CREATE TABLE IF NOT EXISTS incident_analyses (
     PRIMARY KEY (tenant,incident),
     FOREIGN KEY (tenant,incident) REFERENCES incidents(tenant,id)
 );
+
+CREATE TABLE IF NOT EXISTS notification_outbox (
+    delivery_id TEXT PRIMARY KEY, tenant TEXT NOT NULL, incident INTEGER NOT NULL,
+    event TEXT NOT NULL, pipeline TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+    due TEXT NOT NULL, delivered TEXT,
+    FOREIGN KEY (tenant,incident) REFERENCES incidents(tenant,id)
+);
+CREATE INDEX IF NOT EXISTS notification_due ON notification_outbox(due) WHERE delivered IS NULL;

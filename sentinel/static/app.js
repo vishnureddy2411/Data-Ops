@@ -155,12 +155,17 @@ function renderIncident(incident) {
     time(event.timestamp) + " · " + event.source + " · " + event.event_id +
       (event.signal === "deployment" ? "" : " · threshold " + event.threshold),
   ]);
+  const related = incident.related_recoveries.map((entry) => [
+    "#" + entry.incident + " · " + entry.pipeline,
+    entry.diagnosis + " · " + label(entry.action) + " · " + time(entry.resolved),
+  ]);
   byId("detail").replaceChildren(
     heading,
     panel("Root cause hypotheses", hypotheses, "No candidate hypotheses yet."),
     ...(advisory ? [panel(advisory.stale ? "Advisory diagnosis (earlier snapshot)" : "Advisory diagnosis",
       diagnoses, "No advisory hypotheses.")] : []),
     panel("Downstream impact", incident.impact.map((value) => [value]), "No downstream lineage recorded."),
+    ...(related.length ? [panel("Similar verified recoveries", related, "")] : []),
     panel("Evidence timeline", evidence, "No evidence recorded."),
     panel("Audit history", incident.audit.map((entry) => [
       entry.event, time(entry.timestamp) + " · " + entry.actor,

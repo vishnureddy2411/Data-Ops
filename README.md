@@ -82,3 +82,9 @@ Use `/health` for liveness and `/ready` for database readiness. Configure a Prom
 CI also provisions a disposable Kubernetes cluster and verifies the real image rollback with pipeline telemetry fixtures. A passing CI smoke test exercises a disposable Deployment and does not qualify a customer production rollout.
 
 A collector monitor with `kind: kubernetes` can read a named Deployment and its matching ReplicaSets directly. Configure its HTTPS `url`, `namespace`, `deployment`, `pipeline`, `resource`, and read-only `token_env`. Grant only Deployment get and ReplicaSet list permissions in the applicable namespace. The creation time of the owned ReplicaSet supplies a stable deployment event for new revisions. For rollouts that reuse a ReplicaSet, prefer the CI deployment webhook with the actual rollout time. The CI Flink smoke test runs a synthetic streaming job to check checkpoint and backpressure collection.
+
+## Slack status notifications
+
+To enable outbound Slack alerts, set `SENTINEL_SLACK_WEBHOOKS` to a JSON mapping from tenant names to the environment variable names holding their Slack incoming webhook URLs. For example, `{"payments":"PAYMENTS_SLACK_WEBHOOK"}` looks up the URL through `PAYMENTS_SLACK_WEBHOOK`. New incidents, approval requests, returns to investigation, and resolved incidents are added to an outbox in the same database transaction. The worker retries failed deliveries up to eight attempts. Slack alerts link the notification to an incident number. Approvals remain in the authenticated dashboard and API. Delivery is at least once, so Slack may receive a duplicate if a delivery succeeds just before the database transaction is interrupted.
+
+Incident details also show similar verified recoveries from the tenant's recent history. This uses overlap of breached signal types and sources, with up to three matches. It runs without an embedding provider.

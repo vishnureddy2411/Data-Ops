@@ -90,7 +90,10 @@ class Workflow(IncidentFixture):
         self.client.headers["Authorization"] = "Bearer other"
         self.assertEqual(self.client.get("/api/memory").json(), [])
         self.client.headers["Authorization"] = "Bearer sentinel-demo-local"
-        self.assertNotEqual(self.client.post("/api/demo/incident").json()["incident_id"], result["id"])
+        new_incident = self.client.post("/api/demo/incident").json()["incident_id"]
+        self.assertNotEqual(new_incident, result["id"])
+        related = self.client.get(f"/api/incidents/{new_incident}").json()["related_recoveries"]
+        self.assertEqual([entry["incident"] for entry in related], [result["id"]])
 
     def test_role_and_tenant_boundaries(self):
         self.post("plan", "awaiting_approval")
@@ -185,3 +188,27 @@ class Workflow(IncidentFixture):
         self.assertIn('sentinel_incidents{status="investigating"} 0', self.client.get("/api/metrics").text)
         del self.client.headers["Authorization"]
         self.assertEqual(self.client.get("/api/metrics").status_code, 401)
+
+    def test_slack_notifications_are_retried_and_sent_once_after_success(self):
+        from urllib.error import URLError
+
+        from sentinel.notifications import flush
+
+        with patch.dict(os.environ, {
+            "SENTINEL_SLACK_WEBHOOKS": '{"sandbox":"SLACK_TEST"}',
+            "SLACK_TEST": "https://hooks.slack.com/services/test",
+        }), patch("sentinel.notifications.deliver") as deliver:
+            self.post("plan", "awaiting_approval")
+            self.post("plan", "awaiting_approval")
+            deliver.side_effect = URLError("timeout")
+            with self.assertLogs("sentinel.notifications", "WARNING"):
+                flush()
+            flush()
+            self.assertEqual(deliver.call_count, 1)
+            with database() as db:
+                db.execute("UPDATE notification_outbox SET due=?", ("2020-01-01T00:00:00+00:00",))
+            deliver.side_effect = None
+            flush()
+            flush()
+            self.assertEqual(deliver.call_count, 2)
+            self.assertEqual(deliver.call_args.args[1]["event"], "awaiting_approval")
