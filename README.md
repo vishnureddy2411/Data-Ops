@@ -96,3 +96,5 @@ For Iceberg freshness, add a monitor with `kind: iceberg`, the REST catalog base
 For opt-in semantic memory, configure `SENTINEL_EMBEDDING_KEY` and `SENTINEL_EMBEDDING_MODEL` where policy permits sending incident summaries and search terms to the configured embedding provider. The default is the OpenAI embeddings API, with `SENTINEL_EMBEDDING_URL` available for a trusted compatible endpoint. An operator indexes up to 20 previously resolved incidents per call to `POST /api/memory/index`. `GET /api/memory/semantic?q=...` ranks up to 500 recent indexed records for that tenant and model by cosine similarity. The default dashboard search remains local keyword search. Changing embedding models requires indexing again.
 
 See the [architecture and implementation status](docs/architecture.md) for module coverage and the remaining technical-plan milestones.
+
+Set `SENTINEL_SEPARATE_ROLLBACK_APPROVER=1` to require a different authenticated operator to approve a live Kubernetes rollback than the operator who planned it. The dashboard only offers a live plan when the configured rollback policy matches the incident.

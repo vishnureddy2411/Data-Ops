@@ -428,7 +428,16 @@ def detail(incident: int, account: Identity):
         if advisory:
             advisory["hypotheses"] = json.loads(advisory["hypotheses"])
             advisory["stale"] = advisory["snapshot_size"] != len(records)
-        return {**entry, "evidence": records, "hypotheses": hypotheses(records), "advisory": advisory,
+        candidates = hypotheses(records)
+        live_available = False
+        if (account["role"] == "operator" and entry["status"] == "investigating" and candidates
+                and candidates[0].get("target") and os.getenv("SENTINEL_DEMO") != "1"):
+            try:
+                live_available = target_for(tenant, entry["pipeline"], candidates[0]["target"]) is not None
+            except ValueError:
+                LOG.warning("Kubernetes rollback policy configuration is invalid")
+        return {**entry, "evidence": records, "hypotheses": candidates, "advisory": advisory,
+                "live_rollback_available": live_available,
                 "impact": impact(db, tenant, [event["resource"] for event in records
                                              if event["signal"] in HEALTH_SIGNALS]),
                 "actions": actions, "audit": history,
@@ -512,6 +521,7 @@ def plan(incident: int, account: Identity, live: bool = False):
         db.execute("UPDATE incidents SET cycle=? WHERE tenant=? AND id=?", (cycle, tenant, incident))
         db.execute("INSERT INTO actions VALUES (?,?,?,?,?,NULL,NULL,?)",
                    (tenant, incident, cycle, kind, "pending", json.dumps(expected)))
+        db.execute("INSERT INTO action_requests VALUES (?,?,?,?)", (tenant, incident, cycle, account["actor"]))
         return transition(db, account, entry, "awaiting_approval", f"Proposed {kind}")
 
 
@@ -538,6 +548,11 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
             raise HTTPException(409, f"Operation requires incident state {required}")
         message = {"approve": "Operator approved rollback simulation", "reject": "Operator rejected rollback simulation",
                    "execute": "Rollback simulated", "verify": "Post-action telemetry verified recovery"}[operation]
+        if live and operation == "approve" and os.getenv("SENTINEL_SEPARATE_ROLLBACK_APPROVER") == "1":
+            request = db.execute("SELECT actor FROM action_requests WHERE tenant=? AND incident=? AND cycle=?",
+                                 key).fetchone()
+            if not request or request["actor"] == account["actor"]:
+                raise HTTPException(403, "A different operator must approve this live rollback")
         if live and operation in {"approve", "reject"}:
             message = f"Operator {action_state} Kubernetes image rollback"
         if operation == "execute":

@@ -52,3 +52,9 @@ CREATE TABLE IF NOT EXISTS memory_vectors (
     PRIMARY KEY (tenant,incident,model),
     FOREIGN KEY (tenant,incident) REFERENCES incident_memory(tenant,incident)
 );
+
+CREATE TABLE IF NOT EXISTS action_requests (
+    tenant TEXT NOT NULL, incident INTEGER NOT NULL, cycle INTEGER NOT NULL, actor TEXT NOT NULL,
+    PRIMARY KEY (tenant,incident,cycle),
+    FOREIGN KEY (tenant,incident,cycle) REFERENCES actions(tenant,incident,cycle)
+);

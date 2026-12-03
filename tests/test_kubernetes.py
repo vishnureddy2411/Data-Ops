@@ -70,3 +70,19 @@ class KubernetesWorkflow(IncidentFixture):
         with patch.dict("os.environ", {"SENTINEL_ROLLBACK_TARGETS": json.dumps([TARGET])}):
             response = self.client.post(self.incident + "/plan?live=true")
         self.assertEqual(response.status_code, 403)
+
+    def test_live_policy_can_require_separate_approver(self):
+        accounts = {actor: {"tenant": "sandbox", "actor": actor, "role": "operator"}
+                    for actor in ("planner", "reviewer")}
+        with patch.dict("os.environ", {
+            "SENTINEL_DEMO": "0", "SENTINEL_ACCOUNTS": json.dumps(accounts),
+            "SENTINEL_ROLLBACK_TARGETS": json.dumps([TARGET]),
+            "SENTINEL_SEPARATE_ROLLBACK_APPROVER": "1",
+        }):
+            self.client.headers["Authorization"] = "Bearer planner"
+            self.assertTrue(self.client.get(self.incident).json()["live_rollback_available"])
+            self.post("plan?live=true", "awaiting_approval")
+            self.assertEqual(self.client.post(self.incident + "/approve").status_code, 403)
+            self.client.headers["Authorization"] = "Bearer reviewer"
+            self.post("approve", "approved")
+            self.assertEqual(self.client.get(self.incident).json()["actions"][0]["actor"], "reviewer")

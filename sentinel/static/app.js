@@ -127,6 +127,14 @@ function renderIncident(incident) {
       }, button);
       actions.append(button);
     }
+    if (incident.live_rollback_available) {
+      const livePlan = node("button", "Plan Kubernetes image rollback");
+      livePlan.onclick = () => run(async () => {
+        await api("/api/incidents/" + incident.id + "/plan?live=true", "POST");
+        await refresh();
+      }, livePlan);
+      actions.append(livePlan);
+    }
     if (reasoningEnabled) {
       const analyze = node("button", "Generate advisory diagnosis");
       analyze.onclick = () => run(async () => {
