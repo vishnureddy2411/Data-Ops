@@ -1,4 +1,5 @@
 import os
+import time
 from datetime import UTC, datetime
 from unittest import TestCase, skipUnless
 from uuid import uuid4
@@ -9,13 +10,23 @@ from sentinel.collector import Kafka
 @skipUnless(os.getenv("SENTINEL_TEST_KAFKA"), "Kafka broker not configured")
 class KafkaIntegration(TestCase):
     def test_lag_uses_broker_end_offsets_and_group_commits(self):
-        from confluent_kafka import Consumer, Producer, TopicPartition
+        from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
         from confluent_kafka.admin import AdminClient, NewTopic
 
         bootstrap = os.environ["SENTINEL_TEST_KAFKA"]
         topic = "sentinel-test-" + uuid4().hex
         group = topic + "-group"
-        admin = AdminClient({"bootstrap.servers": bootstrap})
+        admin = AdminClient({"bootstrap.servers": bootstrap, "log_level": 0})
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            try:
+                cluster = admin.describe_cluster(request_timeout=5).result(6)
+                if cluster.controller is not None and cluster.nodes:
+                    break
+            except (KafkaException, TimeoutError):
+                time.sleep(1)
+        else:
+            self.fail(f"Kafka controller did not become ready at {bootstrap}")
         admin.create_topics([NewTopic(topic, num_partitions=2, replication_factor=1)],
                             request_timeout=20)[topic].result(21)
         producer = Producer({"bootstrap.servers": bootstrap})
