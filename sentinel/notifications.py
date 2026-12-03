@@ -60,7 +60,7 @@ def deliver(url, entry):
 
 def flush():
     observed = datetime.now(UTC)
-    with database() as db:
+    with database(system=True) as db:
         events = db.execute(
             """SELECT delivery_id,tenant FROM notification_outbox WHERE delivered IS NULL AND due<=?
                AND attempts<8 ORDER BY due,delivery_id LIMIT 20""",
@@ -71,7 +71,7 @@ def flush():
 
 
 def send_one(delivery_id, tenant):
-    with database() as db:
+    with database(tenant) as db:
         db.lock(tenant)
         item = db.execute(
             """SELECT * FROM notification_outbox WHERE delivery_id=? AND delivered IS NULL AND due<=?

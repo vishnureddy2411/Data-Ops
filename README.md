@@ -61,7 +61,7 @@ This executor restores an image digest. It does not restore other Deployment set
 
 ## PostgreSQL
 
-Set `SENTINEL_DATABASE_URL` to a PostgreSQL connection string to use a shared database. For production connections configure TLS with certificate verification through the DSN. Sentinel initializes its tables, the audit trigger, and indexes on startup. Use a dedicated database or schema. Startup migrations require ownership of the application's tables and trigger, and ordinary operations use tenant-scoped queries. Existing SQLite installations continue to use their database when the DSN is unset. Setting the DSN selects a different store and does not copy existing SQLite records.
+Set `SENTINEL_DATABASE_URL` to a PostgreSQL connection string to use a shared database. For production connections configure TLS with certificate verification through the DSN. Sentinel initializes its tables, the audit trigger, and indexes on startup. Use a dedicated database or schema with an application owner role that has neither superuser nor `BYPASSRLS`. Startup initializes forced row-level security policies on tenant tables. Requests set the authenticated tenant for the transaction, and maintenance workers explicitly request system scope to find work across tenants. Keep the application database credentials private. A role with raw SQL access can change its session context. Existing SQLite installations continue to use their database when the DSN is unset. Setting the DSN selects a different store and does not copy existing SQLite records.
 
 The CI suite runs against both SQLite and a PostgreSQL service. For a disposable local PostgreSQL database, set `SENTINEL_TEST_POSTGRES` to its DSN when running the tests. The fixture creates and drops one temporary schema per test.
 
@@ -108,3 +108,5 @@ An incident needs breached Flink evidence on the configured resource. Choose **P
 ## Synthetic benchmark
 
 Run `python -m scripts.benchmark --pipelines 50 --workers 6` with development dependencies. It creates a disposable SQLite database, replays concurrent Kafka lag and Flink backpressure with and without a preceding deployment, and reports top-ranked diagnosis accuracy and ingestion latency. It fails if the expected grouping or ranking is wrong. Timings and accuracy describe the synthetic scenarios on that machine. Use an approved historical incident corpus to measure accuracy for a pilot.
+
+CI deploys the Kubernetes base with two Sentinel pods sharing a disposable PostgreSQL database. The smoke test creates an incident on one pod, reads it on the other, replaces the first pod, and checks that the replacement can read the evidence and audit history. It also runs a PostgreSQL backup and restores it to an independent test database. The staged application runs with a non-superuser role so the test exercises PostgreSQL tenant enforcement.

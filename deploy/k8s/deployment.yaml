@@ -13,12 +13,19 @@ spec:
         app.kubernetes.io/name: dataops-sentinel
     spec:
       automountServiceAccountToken: false
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: dataops-sentinel
       securityContext:
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: sentinel
-          image: dataops-sentinel:0.3.0
+          image: dataops-sentinel:0.4.0
           ports:
             - name: http
               containerPort: 3000

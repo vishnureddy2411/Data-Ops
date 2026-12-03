@@ -37,7 +37,7 @@ def now():
 
 @asynccontextmanager
 async def lifespan(_app):
-    with database() as db:
+    with database(system=True) as db:
         db.migrate()
         if not db.postgres:
             db.lock("")
@@ -70,7 +70,7 @@ async def lifespan(_app):
                 await task
 
 
-app = FastAPI(title="DataOps Sentinel", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="DataOps Sentinel", version="0.4.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
@@ -260,7 +260,7 @@ def related_recoveries(db, tenant, incident, records):
 def memory(account: Identity, q: Annotated[str, Query(max_length=200)] = "",
            limit: Annotated[int, Query(ge=1, le=100)] = 20):
     query = "%" + q.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
-    with database() as db:
+    with database(account["tenant"]) as db:
         matches = db.execute(
             """SELECT incident,pipeline,resolved,diagnosis,action FROM incident_memory WHERE tenant=?
                AND LOWER(pipeline || ' ' || diagnosis || ' ' || action || ' ' || evidence) LIKE ? ESCAPE '!'
@@ -287,7 +287,7 @@ def index_memory(account: Identity):
     key, model = embedding_config()
     if not key or not model:
         raise HTTPException(503, "Semantic memory is disabled")
-    with database() as db:
+    with database(tenant) as db:
         records = db.execute(
             """SELECT m.incident,m.pipeline,m.diagnosis,m.action,m.evidence FROM incident_memory m
                WHERE m.tenant=? AND NOT EXISTS (
@@ -303,7 +303,7 @@ def index_memory(account: Identity):
                            if row["signal"] in HEALTH_SIGNALS and row["value"] > row["threshold"]})
         texts.append(" ".join([record["pipeline"], record["diagnosis"], record["action"], *degraded])[:3000])
     vectors = memory_embedding(texts)
-    with database() as db:
+    with database(tenant) as db:
         db.lock(tenant)
         db.executemany("INSERT INTO memory_vectors VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
                        [(tenant, row["incident"], model, json.dumps(vector))
@@ -318,7 +318,7 @@ def semantic_memory(account: Identity, q: Annotated[str, Query(min_length=1, max
     key, model = embedding_config()
     if not key or not model:
         raise HTTPException(503, "Semantic memory is disabled")
-    with database() as db:
+    with database(tenant) as db:
         records = db.execute(
             """SELECT m.incident,m.pipeline,m.diagnosis,m.action,m.resolved,v.vector FROM memory_vectors v
                JOIN incident_memory m ON v.tenant=m.tenant AND v.incident=m.incident
@@ -358,7 +358,7 @@ def readiness():
 @app.get("/api/metrics", response_class=PlainTextResponse)
 def metrics(account: Identity):
     tenant = account["tenant"]
-    with database() as db:
+    with database(tenant) as db:
         incidents = db.execute(
             "SELECT status,COUNT(*) AS count FROM incidents WHERE tenant=? GROUP BY status", (tenant,))
         status_counts = {row["status"]: row["count"] for row in incidents}
@@ -382,7 +382,7 @@ def session(account: Identity):
 @app.post("/api/evidence", status_code=202)
 def receive_evidence(item: Signal, account: Identity):
     require(account, "operator", "collector")
-    with database() as db:
+    with database(account["tenant"]) as db:
         db.lock(account["tenant"])
         return {"incident_id": ingest(db, account, item)}
 
@@ -392,7 +392,7 @@ def receive_lineage(event: LineageEvent, account: Identity):
     require(account, "operator", "collector")
     pairs = [(item.key, event.job.key) for item in event.inputs]
     pairs += [(event.job.key, item.key) for item in event.outputs]
-    with database() as db:
+    with database(account["tenant"]) as db:
         db.executemany("INSERT INTO lineage VALUES (?,?,?) ON CONFLICT DO NOTHING",
                        [(account["tenant"], source, target) for source, target in pairs])
     return {"edges_received": len(pairs)}
@@ -400,7 +400,7 @@ def receive_lineage(event: LineageEvent, account: Identity):
 
 @app.get("/api/incidents")
 def incidents(account: Identity):
-    with database() as db:
+    with database(account["tenant"]) as db:
         return [dict(row) for row in db.execute(
             "SELECT id,pipeline,status,opened,updated FROM incidents WHERE tenant=? ORDER BY id DESC",
             (account["tenant"],))]
@@ -409,7 +409,7 @@ def incidents(account: Identity):
 @app.get("/api/incidents/{incident}")
 def detail(incident: int, account: Identity):
     tenant = account["tenant"]
-    with database() as db:
+    with database(tenant) as db:
         entry = dict(get_incident(db, tenant, incident))
         records = timeline(db, tenant, incident)
         actions = [dict(row) for row in db.execute(
@@ -459,7 +459,7 @@ def generate_analysis(incident: int, account: Identity):
     if not api_key or not model:
         raise HTTPException(503, "Advisory reasoning is disabled")
     tenant = account["tenant"]
-    with database() as db:
+    with database(tenant) as db:
         get_incident(db, tenant, incident)
         evidence = timeline(db, tenant, incident)
     try:
@@ -467,7 +467,7 @@ def generate_analysis(incident: int, account: Identity):
     except (URLError, TimeoutError, ValueError, KeyError, TypeError, IndexError):
         raise HTTPException(502, "Reasoning provider returned no valid evidence-linked diagnosis")
     generated = now()
-    with database() as db:
+    with database(tenant) as db:
         db.lock(tenant)
         if timeline(db, tenant, incident) != evidence:
             raise HTTPException(409, "Evidence changed during analysis. Retry against the latest timeline.")
@@ -538,7 +538,7 @@ def plan(incident: int, account: Identity, live: bool = False, restart_resource:
     kind = ("flink_stateful_restart" if restart_resource else
             "kubernetes_image_rollback" if live else "simulate_rollback")
     tenant = account["tenant"]
-    with database() as db:
+    with database(tenant) as db:
         db.lock(tenant)
         entry = get_incident(db, tenant, incident)
         if entry["status"] == "awaiting_approval":
@@ -563,7 +563,7 @@ def plan(incident: int, account: Identity, live: bool = False, restart_resource:
 def operate(incident: int, operation: Literal["approve", "reject", "execute", "verify"], account: Identity):
     require(account, "operator")
     tenant = account["tenant"]
-    with database() as db:
+    with database(tenant) as db:
         db.lock(tenant)
         entry = get_incident(db, tenant, incident)
         key = (tenant, incident, entry["cycle"])
@@ -652,7 +652,7 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
 
 
 def verify_pending():
-    with database() as db:
+    with database(system=True) as db:
         pending = db.execute("SELECT tenant,id FROM incidents WHERE status='verifying' ORDER BY updated").fetchall()
     for entry in pending:
         service_identity = {"tenant": entry["tenant"], "actor": "sentinel-verifier", "role": "operator"}
@@ -711,7 +711,7 @@ def demo(scenario: Literal["incident", "recovery"], account: Identity):
     observed = datetime.now(UTC)
     kafka = "kafka/payments.raw"
     flink = "flink/payments-enrichment"
-    with database() as db:
+    with database(tenant) as db:
         db.lock(tenant)
         entry = db.execute("SELECT * FROM incidents WHERE tenant=? AND pipeline=? ORDER BY id DESC LIMIT 1",
                            (tenant, pipeline)).fetchone()

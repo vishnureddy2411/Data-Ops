@@ -229,3 +229,38 @@ class Workflow(IncidentFixture):
             self.client.headers["Authorization"] = "Bearer other"
             self.assertEqual(self.client.get("/api/memory/semantic?q=slowdown").json(), [])
             self.assertEqual(provider.call_count, 2)
+
+    def test_postgres_denies_unscoped_reads_and_cross_tenant_writes(self):
+        if not os.getenv("SENTINEL_TEST_POSTGRES"):
+            self.skipTest("PostgreSQL integration instance not configured")
+
+        import psycopg
+        from psycopg import sql
+        from psycopg.conninfo import make_conninfo
+
+        owner_url = os.environ["SENTINEL_DATABASE_URL"]
+        role_name = "sentinel_test_role_" + uuid4().hex
+        role = sql.Identifier(role_name)
+        with psycopg.connect(owner_url) as admin:
+            schema_name = admin.execute("SELECT current_schema()").fetchone()[0]
+            schema = sql.Identifier(schema_name)
+            admin.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOSUPERUSER NOBYPASSRLS").format(role))
+            admin.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(schema, role))
+            admin.execute(sql.SQL("GRANT SELECT, INSERT ON {}.incidents TO {}").format(schema, role))
+
+        def drop_access():
+            with psycopg.connect(owner_url) as admin:
+                admin.execute(sql.SQL("DROP OWNED BY {}").format(role))
+                admin.execute(sql.SQL("DROP ROLE {}").format(role))
+
+        self.addCleanup(drop_access)
+        options = f"-csearch_path={schema_name} -crole={role_name}"
+        with patch.dict(os.environ, {"SENTINEL_DATABASE_URL": make_conninfo(owner_url, options=options)}):
+            for tenant, count in ((None, 0), ("sandbox", 1), ("other", 0)):
+                with database(tenant) as db:
+                    result = db.execute("SELECT count(*) AS total FROM incidents").fetchone()
+                    self.assertEqual(result["total"], count)
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                with database("sandbox") as db:
+                    db.execute("INSERT INTO incidents VALUES (?,?,?,?,?,?,0)",
+                               ("other", 100, "wrong-tenant", "investigating", "now", "now"))

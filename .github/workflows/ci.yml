@@ -37,7 +37,21 @@ jobs:
           SENTINEL_TEST_KAFKA: 127.0.0.1:59092
           SENTINEL_TEST_POSTGRES: postgresql://postgres:sentinel-test-only@localhost:5432/postgres
       - run: python -m scripts.benchmark --pipelines 24 --workers 4
-      - run: docker build -t dataops-sentinel .
+      - run: docker build -t dataops-sentinel:0.4.0 .
+      - name: Save tested container for deployment
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker save dataops-sentinel:0.4.0 | gzip -1 > dataops-sentinel-0.4.0.tar.gz
+          sha256sum dataops-sentinel-0.4.0.tar.gz > dataops-sentinel-0.4.0.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: dataops-sentinel-0.4.0
+          path: |
+            dataops-sentinel-0.4.0.tar.gz
+            dataops-sentinel-0.4.0.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
   kubernetes-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -53,6 +67,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: kubectl apply --dry-run=server -k deploy/k8s
       - run: bash scripts/kubernetes-smoke.sh
+      - run: bash scripts/deployment-smoke.sh
   flink-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 12

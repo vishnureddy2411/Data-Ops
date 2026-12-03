@@ -2,7 +2,7 @@
 
 ## Bring up a staging installation
 
-Use the development stack to rehearse the incident workflow. For shared staging, build the image with the repository Dockerfile and publish it to your approved registry. In a Kustomize overlay, replace the base image with that registry image and its digest. Create the `dataops-sentinel-runtime` Secret through the environment's secret manager. It must supply a PostgreSQL DSN with certificate verification and the chosen OIDC or bearer account settings. The Deployment uses two replicas and the Service is internal. Add the environment's authenticated HTTPS ingress separately.
+Use the development stack to rehearse the incident workflow. For shared staging, use the container archive from a successful `main` workflow run, or build the image with the repository Dockerfile. Verify the archive with `sha256sum -c dataops-sentinel-0.4.0.tar.gz.sha256` and load it with `docker load -i dataops-sentinel-0.4.0.tar.gz`. Push the validated image to your approved registry. In a Kustomize overlay, replace the base image with that registry image and its digest. Create the `dataops-sentinel-runtime` Secret through the environment's secret manager. It must supply a PostgreSQL DSN with certificate verification and the chosen OIDC or bearer account settings. Use a dedicated application owner role without superuser or `BYPASSRLS` so PostgreSQL applies its tenant policies. The Deployment uses two replicas and the Service is internal. Add the environment's authenticated HTTPS ingress separately.
 
 Render the overlay before applying it. Check both replicas are ready, then test authentication with a viewer and an operator. Use the viewer and confirm an incident is readable and an approval request returns HTTP 403. Test the second tenant against the first tenant's incident ID and confirm HTTP 404. Confirm the metrics scrape uses a tenant-specific credential.
 
@@ -20,7 +20,7 @@ Read the latest audit event and inspect the current Deployment revision and cont
 
 ## Backup and restore
 
-Use the PostgreSQL provider's snapshot and point-in-time recovery tools. For a portable logical backup, create a protected custom-format archive with `pg_dump -Fc` through the same secured database connection. Restore it with `pg_restore` into an isolated database and start a staging Sentinel against that database. Keep the verifier, Slack worker, and live rollback policies disabled until restored incidents and audit history have been checked. Validate incident counts, an evidence timeline, one verified recovery, and a representative lineage traversal before switching any real traffic.
+Use the PostgreSQL provider's snapshot and point-in-time recovery tools. For a portable logical backup, create a protected custom-format archive with `pg_dump -Fc` using an authorized backup identity that can read every tenant. The web application's normal tenant-scoped session does not have that access. Restore it with `pg_restore` into an isolated database and start a staging Sentinel against that database. Keep the verifier, Slack worker, and live rollback policies disabled until restored incidents and audit history have been checked. Validate incident counts, an evidence timeline, one verified recovery, and a representative lineage traversal before switching any real traffic.
 
 ## Pilot release checks
 
