@@ -16,6 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, field_validator
 
+from .embeddings import configuration as embedding_config, embed
 from .kubernetes import target_for
 from .notifications import queue as queue_notification, worker as notification_worker
 from .oidc import account_for, jwt
@@ -267,6 +268,74 @@ def memory(account: Identity, q: Annotated[str, Query(max_length=200)] = "",
             (account["tenant"], query, limit),
         )
         return [dict(row) for row in matches]
+
+
+def memory_embedding(texts):
+    key, model = embedding_config()
+    if not key or not model:
+        raise HTTPException(503, "Semantic memory is disabled")
+    try:
+        return embed(texts, key, model)
+    except (URLError, TimeoutError, ValueError, KeyError, TypeError):
+        raise HTTPException(502, "Embedding provider returned no usable vectors")
+
+
+@app.post("/api/memory/index")
+def index_memory(account: Identity):
+    require(account, "operator")
+    tenant = account["tenant"]
+    key, model = embedding_config()
+    if not key or not model:
+        raise HTTPException(503, "Semantic memory is disabled")
+    with database() as db:
+        records = db.execute(
+            """SELECT m.incident,m.pipeline,m.diagnosis,m.action,m.evidence FROM incident_memory m
+               WHERE m.tenant=? AND NOT EXISTS (
+                   SELECT 1 FROM memory_vectors v WHERE v.tenant=m.tenant AND v.incident=m.incident AND v.model=?
+               ) ORDER BY m.resolved DESC LIMIT 20""",
+            (tenant, model),
+        ).fetchall()
+    if not records:
+        return {"indexed": 0}
+    texts = []
+    for record in records:
+        degraded = sorted({row["signal"] + " " + row["resource"] for row in json.loads(record["evidence"])
+                           if row["signal"] in HEALTH_SIGNALS and row["value"] > row["threshold"]})
+        texts.append(" ".join([record["pipeline"], record["diagnosis"], record["action"], *degraded])[:3000])
+    vectors = memory_embedding(texts)
+    with database() as db:
+        db.lock(tenant)
+        db.executemany("INSERT INTO memory_vectors VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
+                       [(tenant, row["incident"], model, json.dumps(vector))
+                        for row, vector in zip(records, vectors, strict=True)])
+    return {"indexed": len(vectors)}
+
+
+@app.get("/api/memory/semantic")
+def semantic_memory(account: Identity, q: Annotated[str, Query(min_length=1, max_length=200)],
+                    limit: Annotated[int, Query(ge=1, le=20)] = 5):
+    tenant = account["tenant"]
+    key, model = embedding_config()
+    if not key or not model:
+        raise HTTPException(503, "Semantic memory is disabled")
+    with database() as db:
+        records = db.execute(
+            """SELECT m.incident,m.pipeline,m.diagnosis,m.action,m.resolved,v.vector FROM memory_vectors v
+               JOIN incident_memory m ON v.tenant=m.tenant AND v.incident=m.incident
+               WHERE v.tenant=? AND v.model=? ORDER BY m.resolved DESC LIMIT 500""",
+            (tenant, model),
+        ).fetchall()
+    if not records:
+        return []
+    query, = memory_embedding([q])
+    ranked = []
+    for row in records:
+        entry = dict(row)
+        vector = json.loads(entry.pop("vector"))
+        if len(query) == len(vector):
+            entry["similarity"] = round(sum(left * right for left, right in zip(query, vector, strict=True)), 4)
+            ranked.append(entry)
+    return sorted(ranked, key=lambda entry: entry["similarity"], reverse=True)[:limit]
 
 
 @app.get("/")

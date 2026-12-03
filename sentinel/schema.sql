@@ -46,3 +46,9 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
     FOREIGN KEY (tenant,incident) REFERENCES incidents(tenant,id)
 );
 CREATE INDEX IF NOT EXISTS notification_due ON notification_outbox(due) WHERE delivered IS NULL;
+
+CREATE TABLE IF NOT EXISTS memory_vectors (
+    tenant TEXT NOT NULL, incident INTEGER NOT NULL, model TEXT NOT NULL, vector TEXT NOT NULL,
+    PRIMARY KEY (tenant,incident,model),
+    FOREIGN KEY (tenant,incident) REFERENCES incident_memory(tenant,incident)
+);

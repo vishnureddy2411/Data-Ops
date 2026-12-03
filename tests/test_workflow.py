@@ -212,3 +212,20 @@ class Workflow(IncidentFixture):
             flush()
             self.assertEqual(deliver.call_count, 2)
             self.assertEqual(deliver.call_args.args[1]["event"], "awaiting_approval")
+
+    def test_semantic_search_only_uses_the_current_tenant_index(self):
+        self.post("plan", "awaiting_approval")
+        self.post("approve", "approved")
+        self.post("execute", "verifying")
+        self.assertEqual(self.client.post("/api/demo/recovery").status_code, 200)
+        self.post("verify", "resolved")
+        response = {"data": [{"index": 0, "embedding": [3, 4]}]}
+        with patch.dict(os.environ, {"SENTINEL_EMBEDDING_KEY": "test", "SENTINEL_EMBEDDING_MODEL": "test"}), \
+                patch("sentinel.embeddings.request_json", return_value=response) as provider:
+            self.assertEqual(self.client.post("/api/memory/index").json(), {"indexed": 1})
+            self.assertEqual(self.client.post("/api/memory/index").json(), {"indexed": 0})
+            results = self.client.get("/api/memory/semantic?q=slowdown").json()
+            self.assertEqual(results[0]["similarity"], 1)
+            self.client.headers["Authorization"] = "Bearer other"
+            self.assertEqual(self.client.get("/api/memory/semantic?q=slowdown").json(), [])
+            self.assertEqual(provider.call_count, 2)
