@@ -16,7 +16,7 @@
     },
     {
       "kind": "flink",
-      "url": "http://127.0.0.1:8081",
+      "url": "http://127.0.0.1:51881",
       "pipeline": "payments-enrichment",
       "resource": "flink/payments-enrichment",
       "job_id": "00000000000000000000000000000000",

@@ -11,7 +11,7 @@ from urllib.error import URLError
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, field_validator
@@ -248,6 +248,32 @@ def home():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/ready")
+def readiness():
+    with database() as db:
+        db.execute("SELECT 1 FROM incidents LIMIT 1")
+    return {"status": "ready"}
+
+
+@app.get("/api/metrics", response_class=PlainTextResponse)
+def metrics(account: Identity):
+    tenant = account["tenant"]
+    with database() as db:
+        incidents = db.execute(
+            "SELECT status,COUNT(*) AS count FROM incidents WHERE tenant=? GROUP BY status", (tenant,))
+        status_counts = {row["status"]: row["count"] for row in incidents}
+        actions = db.execute(
+            "SELECT state,COUNT(*) AS count FROM actions WHERE tenant=? GROUP BY state", (tenant,))
+        action_counts = {row["state"]: row["count"] for row in actions}
+    lines = ["# TYPE sentinel_incidents gauge"]
+    for status in ("investigating", "awaiting_approval", "approved", "verifying", "resolved"):
+        lines.append(f'sentinel_incidents{{status="{status}"}} {status_counts.get(status, 0)}')
+    lines.append("# TYPE sentinel_actions gauge")
+    for state in ("pending", "approved", "rejected", "simulated", "applied", "verified", "failed", "stale"):
+        lines.append(f'sentinel_actions{{state="{state}"}} {action_counts.get(state, 0)}')
+    return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 
 @app.get("/api/session")

@@ -177,3 +177,11 @@ class Workflow(IncidentFixture):
         self.assertEqual(detail["status"], "investigating")
         self.assertEqual(detail["audit"][-1]["actor"], "sentinel-verifier")
         self.assertEqual(detail["audit"][-1]["event"], "Recovery verification timed out")
+
+    def test_metrics_report_tenant_scoped_counts(self):
+        self.assertEqual(self.client.get("/ready").json(), {"status": "ready"})
+        self.assertIn('sentinel_incidents{status="investigating"} 1', self.client.get("/api/metrics").text)
+        self.client.headers["Authorization"] = "Bearer other"
+        self.assertIn('sentinel_incidents{status="investigating"} 0', self.client.get("/api/metrics").text)
+        del self.client.headers["Authorization"]
+        self.assertEqual(self.client.get("/api/metrics").status_code, 401)

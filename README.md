@@ -72,3 +72,11 @@ The native Kafka monitor uses committed group offsets and partition high waterma
 Set `SENTINEL_OIDC` to a JSON object with `issuer`, `audience`, `jwks_url`, and a `groups` mapping. For example, map an IdP group named `sentinel-operators` to `{"tenant":"payments","role":"operator"}`. Optionally set `groups_claim` when the provider uses a different top-level claim. The API validates RS256 signatures, expiry, issuer, and audience against the fixed HTTPS key endpoint. Token claim groups must map to a single tenant and role. Use an access token issued for the Sentinel API in the dashboard's token field or in API bearer authentication. The application does not initiate the IdP login flow.
 
 Set `SENTINEL_VERIFY_POLL_SECONDS` to enable the background verifier. Set `SENTINEL_VERIFY_MIN_SECONDS` to require healthy readings over a minimum observation span and `SENTINEL_VERIFY_TIMEOUT_SECONDS` to send an incident back to investigation when verification takes too long. All values are integer seconds. The default is operator-triggered verification with no additional time window or deadline. Background verification starts only after a rollback has executed. It cannot approve or execute remediation.
+
+## Local development stack and service monitoring
+
+Run `docker compose up --build` to start the demo dashboard with PostgreSQL at http://localhost:3000. Use `docker compose --profile streaming up --build` to add a Kafka broker and a Flink JobManager and TaskManager. The Kafka address is `127.0.0.1:59092` and the Flink REST address is `http://127.0.0.1:51881`. Submit a Flink job, create your Kafka topic and consumer group, and update `examples/collector.json` to match. **Run sample incident** provides synthetic deployment, metric, and lineage evidence without requiring a job. These credentials and listeners are for local development.
+
+Use `/health` for liveness and `/ready` for database readiness. Configure a Prometheus scrape of `/api/metrics` with a viewer or collector bearer credential for the tenant being monitored. Incident and action counts are returned by state.
+
+CI also provisions a disposable Kubernetes cluster and verifies the real image rollback with pipeline telemetry fixtures. A passing CI smoke test exercises a disposable Deployment and does not qualify a customer production rollout.
