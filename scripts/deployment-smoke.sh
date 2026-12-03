@@ -22,8 +22,8 @@ CREATE ROLE sentinel_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'app_password';
 CREATE DATABASE sentinel OWNER sentinel_app;
 SQL
 
-docker build -t dataops-sentinel:0.3.0 .
-kind load docker-image --name sentinel-ci dataops-sentinel:0.3.0
+docker build -t dataops-sentinel:0.4.0 .
+kind load docker-image --name sentinel-ci dataops-sentinel:0.4.0
 kubectl -n "$namespace" apply -k deploy/k8s
 kubectl -n "$namespace" rollout status deployment/dataops-sentinel --timeout=180s
 label=app.kubernetes.io/name=dataops-sentinel

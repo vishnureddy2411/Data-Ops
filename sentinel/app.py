@@ -70,7 +70,7 @@ async def lifespan(_app):
                 await task
 
 
-app = FastAPI(title="DataOps Sentinel", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="DataOps Sentinel", version="0.4.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
