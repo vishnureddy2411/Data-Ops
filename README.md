@@ -90,3 +90,5 @@ To enable outbound Slack alerts, set `SENTINEL_SLACK_WEBHOOKS` to a JSON mapping
 Incident details also show similar verified recoveries from the tenant's recent history. This uses overlap of breached signal types and sources, with up to three matches. It runs without an embedding provider.
 
 For shared staging, use the Kustomize base in `deploy/k8s` with an environment-specific overlay, managed secrets, and PostgreSQL. The [operator runbook](docs/operator-runbook.md) covers deployment, pipeline onboarding, incident recovery, and restore checks.
+
+For Iceberg freshness, add a monitor with `kind: iceberg`, the REST catalog base `url`, a `namespace` array such as `["analytics","payments"]`, `table`, and `freshness_threshold_seconds`. Use the optional catalog `prefix` and read-only `token_env` where needed. The collector compares the current snapshot's commit time with the poll time and treats an unavailable timestamp as missing data.

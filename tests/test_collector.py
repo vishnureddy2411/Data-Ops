@@ -76,3 +76,17 @@ class CollectorTests(TestCase):
         self.assertIn("labelSelector=app%3Dpayments", http.call_args.args[0])
         self.assertEqual(reading["timestamp"], "2025-03-01T12:00:00.000000+00:00")
         self.assertEqual(reading["value"], 4)
+
+    def test_iceberg_freshness_uses_the_current_snapshot(self):
+        monitor = self.settings(kind="iceberg", namespace=["business", "payments"],
+                                table="enriched", freshness_threshold_seconds=180).monitors[0]
+        observed = datetime(2026, 12, 3, 12, 5, tzinfo=UTC)
+        body = {"metadata": {"current-snapshot-id": 41, "snapshots": [
+            {"snapshot-id": 40, "timestamp-ms": (observed.timestamp() - 10) * 1000},
+            {"snapshot-id": 41, "timestamp-ms": (observed.timestamp() - 300) * 1000},
+        ]}}
+        with patch("sentinel.collector.request_json", return_value=body) as http:
+            reading, = monitor.poll(observed)
+        self.assertIn("/v1/namespaces/business%1Fpayments/tables/enriched", http.call_args.args[0])
+        self.assertEqual(reading["value"], 300)
+        self.assertEqual(reading["threshold"], 180)

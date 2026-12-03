@@ -175,10 +175,34 @@ class Kubernetes(Monitor, Endpoint):
                 return
 
 
+class Iceberg(Monitor, Endpoint):
+    kind: Literal["iceberg"]
+    namespace: list[str] = Field(min_length=1)
+    table: str = Field(min_length=1)
+    prefix: str = ""
+    freshness_threshold_seconds: int = Field(ge=0)
+
+    def poll(self, observed):
+        prefix = "/" + quote(self.prefix, safe="") if self.prefix else ""
+        namespace = quote("\x1f".join(self.namespace), safe="")
+        path = f"/v1{prefix}/namespaces/{namespace}/tables/{quote(self.table, safe='')}"
+        metadata = self.call(path)["metadata"]
+        snapshot_id = metadata.get("current-snapshot-id")
+        current = next((snapshot for snapshot in metadata.get("snapshots", [])
+                        if snapshot["snapshot-id"] == snapshot_id), None)
+        if current is None:
+            raise ValueError("Iceberg table has no current snapshot timestamp")
+        committed = datetime.fromtimestamp(current["timestamp-ms"] / 1000, UTC)
+        if committed > observed:
+            raise ValueError("Iceberg snapshot timestamp is in the future")
+        yield self.signal("iceberg", "freshness_delay", self.freshness_threshold_seconds,
+                          (observed - committed).total_seconds(), observed)
+
+
 class Settings(BaseModel):
     sentinel: Endpoint
     interval_seconds: float = Field(default=30, ge=1, allow_inf_nan=False)
-    monitors: list[Annotated[Prometheus | Flink | Kafka | Kubernetes, Field(discriminator="kind")]] = Field(min_length=1)
+    monitors: list[Annotated[Prometheus | Flink | Kafka | Kubernetes | Iceberg, Field(discriminator="kind")]] = Field(min_length=1)
 
 
 def collect(settings):
