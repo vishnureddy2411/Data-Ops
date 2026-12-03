@@ -46,7 +46,7 @@ Verified incidents appear in the dashboard's **Incident memory** search and `GET
 
 ## Release boundaries
 
-This release supports SQLite and PostgreSQL, uses configured bearer tokens, and a default simulated rollback. It has been tested with synthetic incident replay and fixture responses for Flink, Prometheus, and the reasoning provider. The broader development plan includes direct Kubernetes monitoring integrations, live cluster validation, additional rollback and restart executors, scheduled verification windows, semantic retrieval, SSO, high availability, and staging and pilot rollout.
+This release supports SQLite and PostgreSQL, uses configured bearer tokens, and a default simulated rollback. It has been tested with synthetic incident replay and fixture responses for Flink, Prometheus, and the reasoning provider. The broader development plan includes direct Kubernetes monitoring integrations, live cluster validation, additional rollback and restart executors, semantic retrieval, interactive SSO, high availability, and staging and pilot rollout.
 
 ## Kubernetes image rollback in staging
 
@@ -66,3 +66,9 @@ Set `SENTINEL_DATABASE_URL` to a PostgreSQL connection string to use a shared da
 The CI suite runs against both SQLite and a PostgreSQL service. For a disposable local PostgreSQL database, set `SENTINEL_TEST_POSTGRES` to its DSN when running the tests. The fixture creates and drops one temporary schema per test.
 
 The native Kafka monitor uses committed group offsets and partition high watermarks. It requires topic and consumer-group describe permissions and rejects missing offsets instead of pretending an uninitialized group has zero lag. Set `client_config_env` to the name of an environment variable holding librdkafka connection options, such as SASL and TLS settings. The collector uses a read-only AdminClient and does not change offsets. For a disposable broker integration test, set `SENTINEL_TEST_KAFKA` to its bootstrap address.
+
+## Enterprise access tokens and scheduled verification
+
+Set `SENTINEL_OIDC` to a JSON object with `issuer`, `audience`, `jwks_url`, and a `groups` mapping. For example, map an IdP group named `sentinel-operators` to `{"tenant":"payments","role":"operator"}`. Optionally set `groups_claim` when the provider uses a different top-level claim. The API validates RS256 signatures, expiry, issuer, and audience against the fixed HTTPS key endpoint. Token claim groups must map to a single tenant and role. Use an access token issued for the Sentinel API in the dashboard's token field or in API bearer authentication. The application does not initiate the IdP login flow.
+
+Set `SENTINEL_VERIFY_POLL_SECONDS` to enable the background verifier. Set `SENTINEL_VERIFY_MIN_SECONDS` to require healthy readings over a minimum observation span and `SENTINEL_VERIFY_TIMEOUT_SECONDS` to send an incident back to investigation when verification takes too long. All values are integer seconds. The default is operator-triggered verification with no additional time window or deadline. Background verification starts only after a rollback has executed. It cannot approve or execute remediation.

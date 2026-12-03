@@ -1,7 +1,9 @@
+import asyncio
 import json
+import logging
 import os
 import secrets
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
@@ -15,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, field_validator
 
 from .kubernetes import target_for
+from .oidc import account_for, jwt
 from .reasoning import analyze
 from .storage import database
 
@@ -23,6 +26,7 @@ Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 HEALTH_SIGNALS = {"consumer_lag", "backpressure", "checkpoint_failures", "freshness_delay"}
 VERIFY_SIGNALS = {"consumer_lag", "backpressure", "checkpoint_failures"}
 CONTEXT_WINDOW = timedelta(minutes=5)
+LOG = logging.getLogger(__name__)
 
 
 def now():
@@ -44,7 +48,19 @@ async def lifespan(_app):
         ).fetchall()
         for incident in completed:
             remember(db, incident, incident["kind"], incident["updated"])
-    yield
+    interval = int(os.getenv("SENTINEL_VERIFY_POLL_SECONDS", "0"))
+    minimum = int(os.getenv("SENTINEL_VERIFY_MIN_SECONDS", "0"))
+    deadline = int(os.getenv("SENTINEL_VERIFY_TIMEOUT_SECONDS", "0"))
+    if min(interval, minimum, deadline) < 0 or (deadline and deadline <= minimum):
+        raise ValueError("Verification timing settings are inconsistent")
+    task = asyncio.create_task(verification_worker(interval)) if interval else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 app = FastAPI(title="DataOps Sentinel", version="0.3.0", lifespan=lifespan)
@@ -61,6 +77,12 @@ def identity(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends
         for token, account in accounts.items():
             if secrets.compare_digest(token.encode(), credentials.credentials.encode()):
                 return account
+        try:
+            account = account_for(credentials.credentials)
+        except (jwt.PyJWTError, URLError, TimeoutError, ValueError, KeyError, TypeError):
+            account = None
+        if account:
+            return account
     raise HTTPException(401, "Valid bearer token required", headers={"WWW-Authenticate": "Bearer"})
 
 
@@ -420,7 +442,11 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
             if next_status == "verifying":
                 db.execute("UPDATE actions SET executed=? WHERE tenant=? AND incident=? AND cycle=?", (now(), *key))
         if operation == "verify":
-            if live:
+            deadline = int(os.getenv("SENTINEL_VERIFY_TIMEOUT_SECONDS", "0"))
+            expired = deadline and datetime.now(UTC) - datetime.fromisoformat(action["executed"]) > timedelta(seconds=deadline)
+            if expired:
+                next_status, action_state, message = "investigating", "failed", "Recovery verification timed out"
+            elif live:
                 expected = json.loads(action["expected"])
                 try:
                     target = target_for(tenant, entry["pipeline"], expected["resource"])
@@ -445,12 +471,34 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
         return result
 
 
+def verify_pending():
+    with database() as db:
+        pending = db.execute("SELECT tenant,id FROM incidents WHERE status='verifying' ORDER BY updated").fetchall()
+    for entry in pending:
+        service_identity = {"tenant": entry["tenant"], "actor": "sentinel-verifier", "role": "operator"}
+        try:
+            operate(entry["id"], "verify", service_identity)
+        except HTTPException as error:
+            if error.status_code != 409:
+                LOG.warning("Scheduled verification could not read incident %s (%s)", entry["id"], error.status_code)
+
+
+async def verification_worker(interval):
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await asyncio.to_thread(verify_pending)
+        except Exception:
+            LOG.exception("Scheduled verification failed")
+
+
 def verify(db, tenant, incident, executed):
     evidence = timeline(db, tenant, incident)
     required = {(row["signal"], row["resource"]) for row in evidence
                 if row["signal"] in HEALTH_SIGNALS and row["value"] > row["threshold"]}
     missing = VERIFY_SIGNALS - {signal for signal, _ in required}
     required.update((signal, None) for signal in missing)
+    minimum_span = timedelta(seconds=int(os.getenv("SENTINEL_VERIFY_MIN_SECONDS", "0")))
     waiting = False
     for signal, resource in sorted(required):
         readings = {}
@@ -461,9 +509,16 @@ def verify(db, tenant, incident, executed):
                 readings[row["timestamp"]] = readings.get(row["timestamp"], False) or breached
         if any(list(readings.values())[-2:]):
             return "investigating", "failed", f"Recovery check failed for {signal}"
-        waiting |= len(readings) < 2
+        latest = list(readings.items())[-2:]
+        if len(latest) < 2:
+            waiting = True
+            continue
+        last_breach = max((stamp for stamp, breached in readings.items() if breached), default=executed)
+        healthy_since = min(stamp for stamp in readings if stamp > last_breach)
+        healthy_span = datetime.fromisoformat(latest[-1][0]) - datetime.fromisoformat(healthy_since)
+        waiting |= healthy_span < minimum_span
     if waiting:
-        raise HTTPException(409, "Waiting for two post-action observations for each recovery signal")
+        raise HTTPException(409, "Waiting for post-action observations across the recovery verification window")
     return "resolved", "verified", "Post-action telemetry verified recovery"
 
 

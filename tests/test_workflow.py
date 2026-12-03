@@ -157,3 +157,23 @@ class Workflow(IncidentFixture):
         with self.assertRaisesRegex(Exception, "append-only"):
             with database() as db:
                 db.execute("DELETE FROM audit")
+
+    def test_background_verification_waits_for_healthy_window_and_times_out(self):
+        from sentinel.app import verify_pending
+
+        self.post("plan", "awaiting_approval")
+        self.post("approve", "approved")
+        self.post("execute", "verifying")
+        self.assertEqual(self.client.post("/api/demo/recovery").status_code, 200)
+        with patch.dict(os.environ, {"SENTINEL_VERIFY_MIN_SECONDS": "15"}):
+            verify_pending()
+        self.assertEqual(self.client.get(self.incident).json()["status"], "verifying")
+        with database() as db:
+            db.execute("UPDATE actions SET executed=? WHERE tenant=?",
+                       ("2020-01-01T00:00:00+00:00", "sandbox"))
+        with patch.dict(os.environ, {"SENTINEL_VERIFY_TIMEOUT_SECONDS": "30"}):
+            verify_pending()
+        detail = self.client.get(self.incident).json()
+        self.assertEqual(detail["status"], "investigating")
+        self.assertEqual(detail["audit"][-1]["actor"], "sentinel-verifier")
+        self.assertEqual(detail["audit"][-1]["event"], "Recovery verification timed out")
