@@ -31,11 +31,14 @@ jobs:
             -e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 \
             -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT \
             -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:59092 \
-            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 apache/kafka-native:4.0.0
+            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 apache/kafka:4.0.0
       - run: python -m unittest discover -s tests -v
         env:
           SENTINEL_TEST_KAFKA: 127.0.0.1:59092
           SENTINEL_TEST_POSTGRES: postgresql://postgres:sentinel-test-only@localhost:5432/postgres
+      - name: Show Kafka diagnostics on failure
+        if: failure()
+        run: docker logs --tail 100 sentinel-kafka-test
       - run: python -m scripts.benchmark --pipelines 24 --workers 4
       - run: docker build -t dataops-sentinel:0.4.0 .
       - name: Save tested container for deployment

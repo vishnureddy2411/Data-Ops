@@ -17,14 +17,15 @@ class KafkaIntegration(TestCase):
         topic = "sentinel-test-" + uuid4().hex
         group = topic + "-group"
         admin = AdminClient({"bootstrap.servers": bootstrap, "log_level": 0})
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + 100
         while time.monotonic() < deadline:
             try:
                 cluster = admin.describe_cluster(request_timeout=5).result(6)
                 if cluster.controller is not None and cluster.nodes:
                     break
             except (KafkaException, TimeoutError):
-                time.sleep(1)
+                pass
+            time.sleep(1)
         else:
             self.fail(f"Kafka controller did not become ready at {bootstrap}")
         admin.create_topics([NewTopic(topic, num_partitions=2, replication_factor=1)],
