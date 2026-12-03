@@ -80,3 +80,5 @@ Run `docker compose up --build` to start the demo dashboard with PostgreSQL at h
 Use `/health` for liveness and `/ready` for database readiness. Configure a Prometheus scrape of `/api/metrics` with a viewer or collector bearer credential for the tenant being monitored. Incident and action counts are returned by state.
 
 CI also provisions a disposable Kubernetes cluster and verifies the real image rollback with pipeline telemetry fixtures. A passing CI smoke test exercises a disposable Deployment and does not qualify a customer production rollout.
+
+A collector monitor with `kind: kubernetes` can read a named Deployment and its matching ReplicaSets directly. Configure its HTTPS `url`, `namespace`, `deployment`, `pipeline`, `resource`, and read-only `token_env`. Grant only Deployment get and ReplicaSet list permissions in the applicable namespace. The creation time of the owned ReplicaSet supplies a stable deployment event for new revisions. For rollouts that reuse a ReplicaSet, prefer the CI deployment webhook with the actual rollout time. The CI Flink smoke test runs a synthetic streaming job to check checkpoint and backpressure collection.

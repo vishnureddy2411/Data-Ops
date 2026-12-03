@@ -146,10 +146,39 @@ class Kafka(Monitor):
         yield self.signal("kafka", "consumer_lag", self.threshold, lag, observed)
 
 
+class Kubernetes(Monitor, Endpoint):
+    kind: Literal["kubernetes"]
+    namespace: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+    deployment: str = Field(pattern=r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
+
+    def poll(self, observed):
+        path = f"/apis/apps/v1/namespaces/{quote(self.namespace, safe='')}"
+        deployment = self.call(path + "/deployments/" + quote(self.deployment, safe=""))
+        info = deployment["metadata"]
+        revision_key = "deployment.kubernetes.io/revision"
+        revision = info.get("annotations", {}).get(revision_key)
+        if not revision:
+            return
+        selector = deployment["spec"]["selector"]
+        if selector.get("matchExpressions") or not selector.get("matchLabels"):
+            raise ValueError("Kubernetes collector requires a matchLabels deployment selector")
+        labels = sorted(selector["matchLabels"].items())
+        query = urlencode({"labelSelector": ",".join(f"{key}={value}" for key, value in labels)})
+        replicas = self.call(path + "/replicasets?" + query)["items"]
+        for replica in replicas:
+            metadata = replica["metadata"]
+            owned = any(owner.get("controller") is True and owner["uid"] == info["uid"]
+                        for owner in metadata.get("ownerReferences", []))
+            if owned and metadata.get("annotations", {}).get(revision_key) == revision:
+                created = datetime.fromisoformat(metadata["creationTimestamp"])
+                yield self.signal("kubernetes", "deployment", 0, int(revision), created)
+                return
+
+
 class Settings(BaseModel):
     sentinel: Endpoint
     interval_seconds: float = Field(default=30, ge=1, allow_inf_nan=False)
-    monitors: list[Annotated[Prometheus | Flink | Kafka, Field(discriminator="kind")]] = Field(min_length=1)
+    monitors: list[Annotated[Prometheus | Flink | Kafka | Kubernetes, Field(discriminator="kind")]] = Field(min_length=1)
 
 
 def collect(settings):

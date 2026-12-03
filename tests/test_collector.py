@@ -55,3 +55,24 @@ class CollectorTests(TestCase):
             with self.assertLogs("sentinel.collector", level="ERROR"):
                 self.assertTrue(collect(settings))
         self.assertEqual(http.call_count, 1)
+
+    def test_kubernetes_collector_uses_owned_replicaset_creation_time(self):
+        monitor = self.settings(kind="kubernetes", namespace="staging", deployment="payments").monitors[0]
+        revision = "deployment.kubernetes.io/revision"
+        deployment = {
+            "metadata": {"uid": "deployment-id", "annotations": {revision: "4"}},
+            "spec": {"selector": {"matchLabels": {"app": "payments"}}},
+        }
+        replicas = {"items": [
+            {"metadata": {"annotations": {revision: "4"}, "ownerReferences": [
+                {"controller": True, "uid": "different-deployment"},
+            ], "creationTimestamp": "2025-02-01T12:00:00Z"}},
+            {"metadata": {"annotations": {revision: "4"}, "ownerReferences": [
+                {"controller": True, "uid": "deployment-id"},
+            ], "creationTimestamp": "2025-03-01T12:00:00Z"}},
+        ]}
+        with patch("sentinel.collector.request_json", side_effect=[deployment, replicas]) as http:
+            reading, = monitor.poll(datetime(2025, 3, 2, tzinfo=UTC))
+        self.assertIn("labelSelector=app%3Dpayments", http.call_args.args[0])
+        self.assertEqual(reading["timestamp"], "2025-03-01T12:00:00.000000+00:00")
+        self.assertEqual(reading["value"], 4)
