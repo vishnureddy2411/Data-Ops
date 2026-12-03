@@ -239,9 +239,11 @@ class Workflow(IncidentFixture):
         from psycopg.conninfo import make_conninfo
 
         owner_url = os.environ["SENTINEL_DATABASE_URL"]
-        role = sql.Identifier("sentinel_test_role_" + uuid4().hex)
+        role_name = "sentinel_test_role_" + uuid4().hex
+        role = sql.Identifier(role_name)
         with psycopg.connect(owner_url) as admin:
-            schema = sql.Identifier(admin.execute("SELECT current_schema()").fetchone()[0])
+            schema_name = admin.execute("SELECT current_schema()").fetchone()[0]
+            schema = sql.Identifier(schema_name)
             admin.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOSUPERUSER NOBYPASSRLS").format(role))
             admin.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(schema, role))
             admin.execute(sql.SQL("GRANT SELECT, INSERT ON {}.incidents TO {}").format(schema, role))
@@ -252,7 +254,7 @@ class Workflow(IncidentFixture):
                 admin.execute(sql.SQL("DROP ROLE {}").format(role))
 
         self.addCleanup(drop_access)
-        options = f"-csearch_path={schema.string} -crole={role.string}"
+        options = f"-csearch_path={schema_name} -crole={role_name}"
         with patch.dict(os.environ, {"SENTINEL_DATABASE_URL": make_conninfo(owner_url, options=options)}):
             for tenant, count in ((None, 0), ("sandbox", 1), ("other", 0)):
                 with database(tenant) as db:
