@@ -35,3 +35,18 @@ CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
 BEGIN SELECT RAISE(ABORT,'audit is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
 BEGIN SELECT RAISE(ABORT,'audit is append-only'); END;
+
+CREATE TABLE IF NOT EXISTS incident_memory (
+    tenant TEXT, incident INTEGER, pipeline TEXT NOT NULL, resolved TEXT NOT NULL,
+    diagnosis TEXT NOT NULL, action TEXT NOT NULL, evidence TEXT NOT NULL,
+    PRIMARY KEY (tenant,incident),
+    FOREIGN KEY (tenant,incident) REFERENCES incidents(tenant,id)
+);
+CREATE INDEX IF NOT EXISTS memory_recent ON incident_memory(tenant,resolved DESC);
+
+CREATE TABLE IF NOT EXISTS incident_analyses (
+    tenant TEXT, incident INTEGER, generated TEXT NOT NULL, snapshot_size INTEGER NOT NULL,
+    hypotheses TEXT NOT NULL,
+    PRIMARY KEY (tenant,incident),
+    FOREIGN KEY (tenant,incident) REFERENCES incidents(tenant,id)
+);

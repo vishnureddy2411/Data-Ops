@@ -1,0 +1,27 @@
+{
+  "sentinel": {
+    "url": "http://127.0.0.1:3000",
+    "token_env": "SENTINEL_WRITE_TOKEN"
+  },
+  "interval_seconds": 30,
+  "monitors": [
+    {
+      "kind": "prometheus",
+      "url": "http://127.0.0.1:9090",
+      "pipeline": "payments-enrichment",
+      "resource": "kafka/payments.raw",
+      "source": "kafka",
+      "metric": "consumer_lag",
+      "query": "sum(kafka_consumergroup_lag{consumergroup=\"payments-enrichment\",topic=\"payments.raw\"})",
+      "threshold": 10000
+    },
+    {
+      "kind": "flink",
+      "url": "http://127.0.0.1:8081",
+      "pipeline": "payments-enrichment",
+      "resource": "flink/payments-enrichment",
+      "job_id": "00000000000000000000000000000000",
+      "backpressure_threshold": 0.65
+    }
+  ]
+}

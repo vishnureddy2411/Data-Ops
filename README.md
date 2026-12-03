@@ -1,6 +1,6 @@
 # DataOps Sentinel
 
-DataOps Sentinel is a streaming reliability dashboard and API. This starter release demonstrates the incident lifecycle from evidence intake to verified recovery using an operator-approved rollback simulation.
+DataOps Sentinel is a streaming reliability dashboard and API. This release demonstrates the incident lifecycle from evidence intake to verified recovery using an operator-approved rollback simulation.
 
 ## Run locally
 
@@ -26,6 +26,24 @@ Interactive OpenAPI documentation is available at `/docs`. In demo mode the samp
 - `GET /api/incidents` and `GET /api/incidents/{id}` expose tenant-scoped incident details. The detail includes chronological evidence, rule-ranked hypotheses, downstream resources, actions, and an audit trail.
 - Operators use `POST /api/incidents/{id}/{plan|approve|reject|execute|verify}` to advance an incident. Execution validates the most recently observed deployment revision. It records a simulated action without modifying a deployment.
 
-## Roadmap
+## Collect telemetry
 
-The starter uses SQLite, configured bearer tokens, and deterministic hypotheses. Planned work includes PostgreSQL migrations, live Kafka/Flink/Kubernetes collectors, LLM-assisted RCA, staging executors, automated verification windows, incident memory, SSO, and production deployment controls. The sample incident and recovery observations are synthetic.
+Copy `examples/collector.json` and replace the endpoint addresses, Flink job ID, pipeline/resource identifiers, and Prometheus query with your environment's values. Configure a `collector` account on the server and provide its token to the collector in `SENTINEL_WRITE_TOKEN`. An endpoint can reference a separate read-only credential using its `token_env` setting.
+
+```sh
+python -m sentinel.collector examples/collector.json --once
+```
+
+Remove `--once` for continuous polling. Prometheus queries must return a scalar or a single series. The collector reports missing or ambiguous results as errors. Align your query with the exporter's metric names and filter out samples older than your telemetry freshness policy. Kafka lag and Kubernetes pod restart observations can come from Prometheus exporters. Configure restart queries to report a recent increase rather than a pod's cumulative lifetime count. The Flink REST adapter reads job vertices, backpressure, and terminal checkpoint history. It uses the checkpoint's actual time so polling twice cannot count one checkpoint as two. Missing checkpoints are not reported as healthy.
+
+Deployment notifications should be pushed through `/api/evidence` by your CI/CD system, with a stable event ID, `signal: deployment`, the deployment revision as the numeric value, and the actual rollout timestamp. Use the same pipeline for its Kafka, Flink, and deployment evidence. To trace impact, emit lineage events with matching resource keys.
+
+## Advisory diagnosis and memory
+
+Set `SENTINEL_REASONING_KEY` and `SENTINEL_REASONING_MODEL` only where policy permits sending normalized incident evidence to the configured provider. The default endpoint is OpenAI Chat Completions. `SENTINEL_REASONING_URL` can point to another compatible, trusted endpoint. An operator can generate evidence-linked advisory hypotheses from the dashboard or `POST /api/incidents/{id}/analyze`. The system validates cited event IDs and records the analysis in the audit history. Advisory output has no role in approving or executing actions.
+
+Verified incidents appear in the dashboard's **Incident memory** search and `GET /api/memory?q=...`. The search uses tenant-scoped keyword matching against saved incident evidence, the rule-based diagnosis, and the action. Verification and memory storage commit together.
+
+## Release boundaries
+
+This release uses SQLite, configured bearer tokens, and a simulated rollback. It has been tested with synthetic incident replay and fixture responses for Flink, Prometheus, and the reasoning provider. The broader development plan includes PostgreSQL, direct Kafka and Kubernetes integrations, live cluster validation, real rollback and restart executors, scheduled verification windows, semantic retrieval, SSO, high availability, and staging and pilot rollout.

@@ -41,3 +41,5 @@ p,.muted{color:var(--muted)}
 form{display:grid;gap:12px;margin-top:18px}input{min-width:0;padding:10px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px}
 #notice{position:fixed;bottom:18px;right:18px;max-width:min(460px,calc(100% - 36px));background:#3d293b;color:#fff1fd;border:1px solid #947791;padding:13px;border-radius:9px}
 @media(max-width:720px){.layout{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column}main{padding:28px 14px}.top{padding-inline:14px}.stat{padding:11px}.detail-head{flex-wrap:wrap}}
+
+.memory{border-top:1px solid var(--line);margin-top:20px;padding-top:18px}

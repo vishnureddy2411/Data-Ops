@@ -6,12 +6,15 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.error import URLError
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, field_validator
+
+from .reasoning import analyze
 
 ROOT = Path(__file__).parent
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -40,10 +43,20 @@ def database():
 async def lifespan(_app):
     with database() as db:
         db.executescript((ROOT / "schema.sql").read_text())
+        db.execute("BEGIN IMMEDIATE")
+        completed = db.execute(
+            """SELECT i.*, a.kind FROM incidents i JOIN actions a
+               ON a.tenant=i.tenant AND a.incident=i.id AND a.cycle=i.cycle
+               WHERE i.status='resolved' AND a.state='verified'
+                 AND NOT EXISTS (SELECT 1 FROM incident_memory m
+                                 WHERE m.tenant=i.tenant AND m.incident=i.id)"""
+        ).fetchall()
+        for incident in completed:
+            remember(db, incident, incident["kind"], incident["updated"])
     yield
 
 
-app = FastAPI(title="DataOps Sentinel", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="DataOps Sentinel", version="0.2.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
@@ -191,6 +204,29 @@ def impact(db, tenant, starting_points):
     return sorted(visited - set(starting_points))
 
 
+def remember(db, entry, action, resolved):
+    evidence = timeline(db, entry["tenant"], entry["id"])
+    candidates = hypotheses(evidence)
+    diagnosis = candidates[0]["title"] if candidates else "Undetermined cause"
+    db.execute("INSERT INTO incident_memory VALUES (?,?,?,?,?,?,?)",
+               (entry["tenant"], entry["id"], entry["pipeline"], resolved,
+                diagnosis, action, json.dumps(evidence)))
+
+
+@app.get("/api/memory")
+def memory(account: Identity, q: Annotated[str, Query(max_length=200)] = "",
+           limit: Annotated[int, Query(ge=1, le=100)] = 20):
+    query = "%" + q.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+    with database() as db:
+        matches = db.execute(
+            """SELECT incident,pipeline,resolved,diagnosis,action FROM incident_memory WHERE tenant=?
+               AND LOWER(pipeline || ' ' || diagnosis || ' ' || action || ' ' || evidence) LIKE ? ESCAPE '!'
+               ORDER BY resolved DESC,incident DESC LIMIT ?""",
+            (account["tenant"], query, limit),
+        )
+        return [dict(row) for row in matches]
+
+
 @app.get("/")
 def home():
     return FileResponse(ROOT / "static" / "index.html")
@@ -247,10 +283,48 @@ def detail(incident: int, account: Identity):
         history = [dict(row) for row in db.execute(
             "SELECT timestamp,actor,event FROM audit WHERE tenant=? AND incident=? ORDER BY sequence",
             (tenant, incident))]
-        return {**entry, "evidence": records, "hypotheses": hypotheses(records),
+        analysis = db.execute(
+            "SELECT generated,snapshot_size,hypotheses FROM incident_analyses WHERE tenant=? AND incident=?",
+            (tenant, incident),
+        ).fetchone()
+        advisory = dict(analysis) if analysis else None
+        if advisory:
+            advisory["hypotheses"] = json.loads(advisory["hypotheses"])
+            advisory["stale"] = advisory["snapshot_size"] != len(records)
+        return {**entry, "evidence": records, "hypotheses": hypotheses(records), "advisory": advisory,
                 "impact": impact(db, tenant, [event["resource"] for event in records
                                              if event["signal"] in HEALTH_SIGNALS]),
                 "actions": actions, "audit": history}
+
+
+@app.post("/api/incidents/{incident}/analyze")
+def generate_analysis(incident: int, account: Identity):
+    require(account, "operator")
+    api_key = os.getenv("SENTINEL_REASONING_KEY")
+    model = os.getenv("SENTINEL_REASONING_MODEL")
+    if not api_key or not model:
+        raise HTTPException(503, "Advisory reasoning is disabled")
+    tenant = account["tenant"]
+    with database() as db:
+        get_incident(db, tenant, incident)
+        evidence = timeline(db, tenant, incident)
+    try:
+        result = analyze(evidence, api_key, model)
+    except (URLError, TimeoutError, ValueError, KeyError, TypeError, IndexError):
+        raise HTTPException(502, "Reasoning provider returned no valid evidence-linked diagnosis")
+    generated = now()
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if timeline(db, tenant, incident) != evidence:
+            raise HTTPException(409, "Evidence changed during analysis. Retry against the latest timeline.")
+        db.execute(
+            """INSERT INTO incident_analyses VALUES (?,?,?,?,?)
+               ON CONFLICT(tenant,incident) DO UPDATE SET generated=excluded.generated,
+               snapshot_size=excluded.snapshot_size,hypotheses=excluded.hypotheses""",
+            (tenant, incident, generated, len(evidence), json.dumps(result.model_dump()["hypotheses"])),
+        )
+        audit(db, tenant, incident, account["actor"], "Generated advisory diagnosis")
+    return {"generated": generated, **result.model_dump()}
 
 
 def transition(db, account, entry, status, message):
@@ -320,7 +394,11 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
             next_status, action_state, message = verify(db, tenant, incident, action["executed"])
         db.execute("UPDATE actions SET state=?,actor=COALESCE(actor,?) WHERE tenant=? AND incident=? AND cycle=?",
                    (action_state, account["actor"] if operation == "approve" else None, *key))
-        return transition(db, account, entry, next_status, message)
+        result = transition(db, account, entry, next_status, message)
+        if next_status == "resolved":
+            resolved = get_incident(db, tenant, incident)
+            remember(db, resolved, action["kind"], resolved["updated"])
+        return result
 
 
 def verify(db, tenant, incident, executed):
@@ -401,4 +479,5 @@ def demo(scenario: Literal["incident", "recovery"], account: Identity):
 
 @app.get("/api/config")
 def config():
-    return {"demo": os.getenv("SENTINEL_DEMO") == "1"}
+    return {"demo": os.getenv("SENTINEL_DEMO") == "1",
+            "reasoning": bool(os.getenv("SENTINEL_REASONING_KEY") and os.getenv("SENTINEL_REASONING_MODEL"))}

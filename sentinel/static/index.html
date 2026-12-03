@@ -28,7 +28,15 @@
     </div>
     <div class="stats" id="stats"></div>
     <div class="layout">
-      <aside class="panel queue"><div class="section-head"><h2>Incident queue</h2><button id="refresh">Refresh</button></div><div id="queue"></div></aside>
+      <aside class="panel queue"><div class="section-head"><h2>Incident queue</h2><button id="refresh">Refresh</button></div><div id="queue"></div>
+      <div class="memory"><h2>Incident memory</h2>
+        <form id="memory-form">
+          <label for="memory-query">Search verified recoveries</label>
+          <input id="memory-query" type="search" maxlength="200">
+          <button>Search</button>
+        </form>
+        <div id="memory-results"></div>
+      </div></aside>
       <section id="detail" class="detail" aria-label="Incident details"></section>
     </div>
   </section>

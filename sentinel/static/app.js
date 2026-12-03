@@ -10,6 +10,7 @@ const time = (value) => new Date(value).toLocaleString();
 let token = sessionStorage.getItem("sentinel-token");
 let user;
 let demoEnabled;
+let reasoningEnabled;
 let selected;
 
 async function api(path, method = "GET") {
@@ -44,6 +45,7 @@ async function connect() {
   byId("tenant").textContent = user.tenant + " / " + user.role;
   byId("demo").hidden = !demoEnabled || user.actor !== "demo-operator";
   await refresh();
+  await searchMemory();
 }
 
 function panel(title, items, empty) {
@@ -114,8 +116,17 @@ function renderIncident(incident) {
       button.onclick = () => run(async () => {
         await api("/api/incidents/" + incident.id + "/" + operation, "POST");
         await refresh();
+        if (operation === "verify") await searchMemory();
       }, button);
       actions.append(button);
+    }
+    if (reasoningEnabled) {
+      const analyze = node("button", "Generate advisory diagnosis");
+      analyze.onclick = () => run(async () => {
+        await api("/api/incidents/" + incident.id + "/analyze", "POST");
+        await refresh();
+      }, analyze);
+      actions.append(analyze);
     }
     if (demoEnabled && user.actor === "demo-operator" && incident.status === "verifying" &&
         incident.pipeline === "payments-enrichment") {
@@ -128,6 +139,10 @@ function renderIncident(incident) {
   const hypotheses = incident.hypotheses.map((item) => [
     item.title, "Rule score " + item.score.toFixed(2) + " · Evidence " + item.evidence.join(", "),
   ]);
+  const advisory = incident.advisory;
+  const diagnoses = advisory?.hypotheses.map((item) => [
+    item.title, item.explanation + " · Evidence " + item.evidence.join(", "),
+  ]) || [];
   const evidence = incident.evidence.map((event) => [
     label(event.signal) + " · " + event.value.toLocaleString() + " · " + event.resource,
     time(event.timestamp) + " · " + event.source + " · " + event.event_id +
@@ -136,6 +151,8 @@ function renderIncident(incident) {
   byId("detail").replaceChildren(
     heading,
     panel("Root cause hypotheses", hypotheses, "No candidate hypotheses yet."),
+    ...(advisory ? [panel(advisory.stale ? "Advisory diagnosis (earlier snapshot)" : "Advisory diagnosis",
+      diagnoses, "No advisory hypotheses.")] : []),
     panel("Downstream impact", incident.impact.map((value) => [value]), "No downstream lineage recorded."),
     panel("Evidence timeline", evidence, "No evidence recorded."),
     panel("Audit history", incident.audit.map((entry) => [
@@ -143,6 +160,24 @@ function renderIncident(incident) {
     ]), "No audit entries."),
   );
 }
+
+async function searchMemory() {
+  const query = new URLSearchParams({ q: byId("memory-query").value.trim() });
+  const matches = await api("/api/memory?" + query);
+  const results = byId("memory-results");
+  results.replaceChildren(...matches.map((entry) => {
+    const button = node("button", entry.pipeline, "queue-entry");
+    button.append(node("small", entry.diagnosis));
+    button.onclick = () => run(async () => { selected = entry.incident; await refresh(); }, button);
+    return button;
+  }));
+  if (!matches.length) results.append(node("p", "No matching recoveries.", "empty"));
+}
+
+byId("memory-form").onsubmit = (event) => {
+  event.preventDefault();
+  run(searchMemory, event.submitter);
+};
 
 byId("login-form").onsubmit = (event) => {
   event.preventDefault();
@@ -160,7 +195,9 @@ byId("demo").onclick = (event) => run(async () => {
 }, event.currentTarget);
 
 run(async () => {
-  demoEnabled = (await api("/api/config")).demo;
+  const config = await api("/api/config");
+  demoEnabled = config.demo;
+  reasoningEnabled = config.reasoning;
   if (!token && demoEnabled) token = "sentinel-demo-local";
   if (token) {
     try { await connect(); }

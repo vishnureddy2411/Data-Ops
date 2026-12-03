@@ -61,6 +61,12 @@ class Workflow(TestCase):
         result = self.client.get(self.incident).json()
         self.assertEqual(len(result["audit"]), 5)
         self.assertEqual(len(result["evidence"]), 10)
+        memory = self.client.get("/api/memory", params={"q": "deployment"}).json()
+        self.assertEqual([item["incident"] for item in memory], [result["id"]])
+        self.assertEqual(self.client.get("/api/memory", params={"q": "%"}).json(), [])
+        self.client.headers["Authorization"] = "Bearer other"
+        self.assertEqual(self.client.get("/api/memory").json(), [])
+        self.client.headers["Authorization"] = "Bearer sentinel-demo-local"
         self.assertNotEqual(self.client.post("/api/demo/incident").json()["incident_id"], result["id"])
 
     def test_role_and_tenant_boundaries(self):
@@ -93,3 +99,22 @@ class Workflow(TestCase):
         result = self.client.get(self.incident).json()
         self.assertEqual(len(result["evidence"]), 5)
         self.assertEqual(result["actions"][0]["state"], "failed")
+
+    def test_advisory_analysis_requires_valid_evidence_and_is_audited(self):
+        result = {"hypotheses": [{"title": "Recent deployment", "explanation": "Timing aligns",
+                                  "evidence": ["fabricated"]}]}
+        with patch.dict(os.environ, {"SENTINEL_REASONING_KEY": "test", "SENTINEL_REASONING_MODEL": "test"}):
+            with patch("sentinel.reasoning.request_json") as provider:
+                import json
+
+                def response(*_):
+                    return {"choices": [{"message": {"content": json.dumps(result)}}]}
+
+                provider.side_effect = response
+                self.assertEqual(self.client.post(self.incident + "/analyze").status_code, 502)
+                result["hypotheses"][0]["evidence"] = ["demo-1-deployment"]
+                self.assertEqual(self.client.post(self.incident + "/analyze").status_code, 200)
+        detail = self.client.get(self.incident).json()
+        self.assertEqual(detail["advisory"]["hypotheses"], result["hypotheses"])
+        self.assertEqual(detail["status"], "investigating")
+        self.assertEqual(detail["audit"][-1]["event"], "Generated advisory diagnosis")
