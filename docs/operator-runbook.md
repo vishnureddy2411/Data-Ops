@@ -1,0 +1,27 @@
+# DataOps Sentinel operator runbook
+
+## Bring up a staging installation
+
+Use the development stack to rehearse the incident workflow. For shared staging, build the image with the repository Dockerfile and publish it to your approved registry. In a Kustomize overlay, replace the base image with that registry image and its digest. Create the `dataops-sentinel-runtime` Secret through the environment's secret manager. It must supply a PostgreSQL DSN with certificate verification and the chosen OIDC or bearer account settings. The Deployment uses two replicas and the Service is internal. Add the environment's authenticated HTTPS ingress separately.
+
+Render the overlay before applying it. Check both replicas are ready, then test authentication with a viewer and an operator. Use the viewer and confirm an incident is readable and an approval request returns HTTP 403. Test the second tenant against the first tenant's incident ID and confirm HTTP 404. Confirm the metrics scrape uses a tenant-specific credential.
+
+## Onboard a pipeline
+
+1. Assign one pipeline identifier shared by the Kafka, Flink, and deployment observations.
+2. Configure read-only collectors and run a one-shot poll. Confirm the collector can reach the staged targets and that readings appear as evidence when a breach creates an incident.
+3. Ingest lineage linking the source, processing job, and downstream datasets. Confirm the incident's downstream lists match the staged topology.
+4. Replay a known failure and inspect the evidence timeline. If an AI provider is enabled, review its evidence-linked suggestions against the actual fault.
+5. Rehearse a simulated remediation and verify the pipeline metrics before enabling a live rollback policy.
+
+## Handle a failed rollout or verification
+
+Read the latest audit event and inspect the current Deployment revision and container digest in Kubernetes. If the API reports an unconfirmed rollback, retry execution for the same approved action so Sentinel can reconcile its operation marker. If the revision or policy became stale, open a fresh investigation and assess the deployment history before approving another action. If rollout progress hit its deadline, inspect pod readiness, events, and the rollout controller. If the rollout completed and telemetry is unhealthy, investigate Kafka lag, checkpoint failures, backpressure, and any freshness signals that breached during the incident.
+
+## Backup and restore
+
+Use the PostgreSQL provider's snapshot and point-in-time recovery tools. For a portable logical backup, create a protected custom-format archive with `pg_dump -Fc` through the same secured database connection. Restore it with `pg_restore` into an isolated database and start a staging Sentinel against that database. Keep the verifier, Slack worker, and live rollback policies disabled until restored incidents and audit history have been checked. Validate incident counts, an evidence timeline, one verified recovery, and a representative lineage traversal before switching any real traffic.
+
+## Pilot release checks
+
+Verify live collector results and rollback behavior against the staging cluster and the exact integrations the pilot will use. Rehearse loss of an API replica and a database restore. Start in shadow mode and compare detection and limited diagnosis to the team's incident records. Obtain sign-off from the pilot operator before allowing production rollback credentials.

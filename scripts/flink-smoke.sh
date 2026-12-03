@@ -12,9 +12,9 @@ done
 docker compose exec -T flink-jobmanager bash -c 'cat > /tmp/sentinel-probe.sql' <<'SQL'
 SET 'execution.checkpointing.interval' = '2 s';
 SET 'parallelism.default' = '1';
-CREATE TABLE sentinel_source (value BIGINT) WITH ('connector'='datagen', 'rows-per-second'='10');
-CREATE TABLE sentinel_sink (value BIGINT) WITH ('connector'='blackhole');
-INSERT INTO sentinel_sink SELECT value FROM sentinel_source;
+CREATE TABLE sentinel_source (event_id BIGINT) WITH ('connector'='datagen', 'rows-per-second'='10');
+CREATE TABLE sentinel_sink (event_id BIGINT) WITH ('connector'='blackhole');
+INSERT INTO sentinel_sink SELECT event_id FROM sentinel_source;
 SQL
 docker compose exec -T flink-jobmanager ./bin/sql-client.sh -f /tmp/sentinel-probe.sql
 python -m scripts.flink_smoke
