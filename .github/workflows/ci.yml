@@ -36,6 +36,7 @@ jobs:
         env:
           SENTINEL_TEST_KAFKA: 127.0.0.1:59092
           SENTINEL_TEST_POSTGRES: postgresql://postgres:sentinel-test-only@localhost:5432/postgres
+      - run: python -m scripts.benchmark --pipelines 24 --workers 4
       - run: docker build -t dataops-sentinel .
   kubernetes-smoke:
     runs-on: ubuntu-latest

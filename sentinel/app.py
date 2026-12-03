@@ -18,7 +18,7 @@ from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstra
 
 from .embeddings import configuration as embedding_config, embed
 from .kubernetes import target_for
-from .notifications import queue as queue_notification, worker as notification_worker
+from .notifications import configured_webhooks, queue as queue_notification, worker as notification_worker
 from .oidc import account_for, jwt
 from .reasoning import analyze
 from .storage import database
@@ -58,7 +58,7 @@ async def lifespan(_app):
     tasks = []
     if interval:
         tasks.append(asyncio.create_task(verification_worker(interval)))
-    if os.getenv("SENTINEL_SLACK_WEBHOOKS"):
+    if configured_webhooks():
         tasks.append(asyncio.create_task(notification_worker()))
     try:
         yield

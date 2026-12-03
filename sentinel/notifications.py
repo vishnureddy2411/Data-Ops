@@ -17,8 +17,15 @@ LOG = logging.getLogger(__name__)
 EVENTS = {"investigating", "awaiting_approval", "resolved"}
 
 
+def configured_webhooks():
+    settings = json.loads(os.getenv("SENTINEL_SLACK_WEBHOOKS") or "{}")
+    if not isinstance(settings, dict) or any(not isinstance(key, str) or not key for key in settings.values()):
+        raise ValueError("Slack webhook configuration must map tenants to environment variable names")
+    return settings
+
+
 def webhook_for(tenant):
-    key = json.loads(os.getenv("SENTINEL_SLACK_WEBHOOKS", "{}")).get(tenant)
+    key = configured_webhooks().get(tenant)
     url = os.getenv(key) if key else None
     if not url:
         return None
@@ -32,7 +39,7 @@ def webhook_for(tenant):
 def queue(db, tenant, incident, pipeline, event):
     if event not in EVENTS:
         return
-    if tenant not in json.loads(os.getenv("SENTINEL_SLACK_WEBHOOKS", "{}")):
+    if tenant not in configured_webhooks():
         return
     db.execute(
         """INSERT INTO notification_outbox(delivery_id,tenant,incident,event,pipeline,due)
