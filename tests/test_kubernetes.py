@@ -86,3 +86,52 @@ class KubernetesWorkflow(IncidentFixture):
             self.client.headers["Authorization"] = "Bearer reviewer"
             self.post("approve", "approved")
             self.assertEqual(self.client.get(self.incident).json()["actions"][0]["actor"], "reviewer")
+
+    def test_stateful_flink_restart_requires_approval_and_stable_reconciliation(self):
+
+        source = {key: value for key, value in TARGET.items()
+                  if key not in {"current_image", "previous_image", "container"}}
+        source.update(resource="flink/payments-enrichment", upgrade_mode="savepoint")
+        account = {"tenant": "sandbox", "actor": "engineer", "role": "operator"}
+        flink = {
+            "kind": "FlinkDeployment",
+            "metadata": {"uid": "flink-uid", "generation": 7, "resourceVersion": "73"},
+            "spec": {"job": {"state": "running", "upgradeMode": "savepoint"}, "restartNonce": 12},
+            "status": {"jobStatus": {"state": "RUNNING"},
+                       "reconciliationStatus": {"state": "DEPLOYED", "lastStableSpec": '{"spec":{"restartNonce":12}}'}},
+        }
+        patches = []
+
+        def request(url, token, data=None, **options):
+            self.assertIn("/apis/flink.apache.org/v1beta1/", url)
+            if data:
+                patches.append(data)
+                self.assertEqual(data[0]["value"], "73")
+                self.assertEqual(data[1]["value"], "savepoint")
+                flink["spec"]["restartNonce"] = data[2]["value"]
+                flink["metadata"]["generation"] += 1
+                flink["metadata"]["annotations"] = {"sentinel.dataops/restart-id": data[-1]["value"]}
+            return deepcopy(flink)
+
+        with patch.dict("os.environ", {
+            "SENTINEL_DEMO": "0", "SENTINEL_ACCOUNTS": json.dumps({"operator": account}),
+            "SENTINEL_FLINK_RESTART_TARGETS": json.dumps([source]), "KUBE_TOKEN": "staging-token",
+        }), patch("sentinel.kubernetes.request_json", side_effect=request):
+            self.client.headers["Authorization"] = "Bearer operator"
+            plan = "plan?restart_resource=flink%2Fpayments-enrichment"
+            self.assertIn(source["resource"], self.client.get(self.incident).json()["flink_restart_resources"])
+            self.post(plan, "awaiting_approval")
+            self.assertEqual(self.client.post(self.incident + "/execute").status_code, 409)
+            self.assertEqual(patches, [])
+            self.post("approve", "approved")
+            self.post("execute", "verifying")
+            self.post("execute", "verifying")
+            self.assertEqual(len(patches), 1)
+            self.assertEqual(flink["spec"]["restartNonce"], 13)
+            for index in range(2):
+                self.signal("flink", "checkpoint_failures", source["resource"], 0, 0, f"checkpoint-{index}")
+                self.signal("flink", "backpressure", source["resource"], 0, 0.65, f"pressure-{index}")
+                self.signal("kafka", "consumer_lag", "kafka/payments.raw", 0, 10000, f"lag-{index}")
+            self.assertEqual(self.client.post(self.incident + "/verify").status_code, 409)
+            flink["status"]["reconciliationStatus"]["lastStableSpec"] = '{"spec":{"restartNonce":13}}'
+            self.post("verify", "resolved")

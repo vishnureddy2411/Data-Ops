@@ -98,3 +98,9 @@ For opt-in semantic memory, configure `SENTINEL_EMBEDDING_KEY` and `SENTINEL_EMB
 See the [architecture and implementation status](docs/architecture.md) for module coverage and the remaining technical-plan milestones.
 
 Set `SENTINEL_SEPARATE_ROLLBACK_APPROVER=1` to require a different authenticated operator to approve a live Kubernetes rollback than the operator who planned it. The dashboard only offers a live plan when the configured rollback policy matches the incident.
+
+## Stateful Flink restart
+
+For operator-managed Flink applications, configure `SENTINEL_FLINK_RESTART_TARGETS` with entries shaped like `examples/flink-restart-targets.json`. Use a dedicated identity limited to get and patch for the named `flinkdeployments.flink.apache.org` resource. Before enabling it, configure durable checkpoint or savepoint storage and validate the operator's recovery settings in a disposable namespace.
+
+An incident needs breached Flink evidence on the configured resource. Choose **Plan Flink restart** in the dashboard or pass `restart_resource` to the plan endpoint. The approved action changes `spec.restartNonce` using a conditional Kubernetes patch. The operator controls state recovery through the configured `savepoint` or `last-state` upgrade mode. Sentinel requires a stable reconciliation for the approved restart and healthy telemetry before resolving the incident. This path has contract coverage against fixture responses. Live operator validation is pending. [Apache Flink Kubernetes Operator job management](https://nightlies.apache.org/flink/flink-kubernetes-operator-docs-stable/docs/managing/job-management/)

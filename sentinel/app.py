@@ -430,14 +430,21 @@ def detail(incident: int, account: Identity):
             advisory["stale"] = advisory["snapshot_size"] != len(records)
         candidates = hypotheses(records)
         live_available = False
-        if (account["role"] == "operator" and entry["status"] == "investigating" and candidates
-                and candidates[0].get("target") and os.getenv("SENTINEL_DEMO") != "1"):
+        restart_resources = []
+        if (account["role"] == "operator" and entry["status"] == "investigating"
+                and os.getenv("SENTINEL_DEMO") != "1"):
             try:
-                live_available = target_for(tenant, entry["pipeline"], candidates[0]["target"]) is not None
+                if candidates and candidates[0].get("target"):
+                    live_available = target_for(tenant, entry["pipeline"], candidates[0]["target"]) is not None
+                breached_flink = {row["resource"] for row in records if row["source"] == "flink"
+                                  and row["signal"] in {"backpressure", "checkpoint_failures"}
+                                  and row["value"] > row["threshold"]}
+                restart_resources = [resource for resource in sorted(breached_flink)
+                                     if target_for(tenant, entry["pipeline"], resource, restart=True)]
             except ValueError:
-                LOG.warning("Kubernetes rollback policy configuration is invalid")
+                LOG.warning("Kubernetes remediation policy configuration is invalid")
         return {**entry, "evidence": records, "hypotheses": candidates, "advisory": advisory,
-                "live_rollback_available": live_available,
+                "live_rollback_available": live_available, "flink_restart_resources": restart_resources,
                 "impact": impact(db, tenant, [event["resource"] for event in records
                                              if event["signal"] in HEALTH_SIGNALS]),
                 "actions": actions, "audit": history,
@@ -482,41 +489,68 @@ def transition(db, account, entry, status, message):
     return {"status": status}
 
 
+def restart_plan(entry, resource, records):
+    if (os.getenv("SENTINEL_DEMO") == "1" or not any(
+        row["source"] == "flink" and row["resource"] == resource
+        and row["signal"] in {"backpressure", "checkpoint_failures"} and row["value"] > row["threshold"]
+        for row in records
+    )):
+        raise HTTPException(403, "A matching Flink breach and an enabled restart policy are required")
+    try:
+        target = target_for(entry["tenant"], entry["pipeline"], resource, restart=True)
+        if not target:
+            raise HTTPException(403, "This resource has no enabled Flink restart policy")
+        uid, generation, nonce = target.plan_restart()
+    except (URLError, TimeoutError, ValueError, KeyError, TypeError):
+        raise HTTPException(409, "Flink deployment is unavailable or cannot be restarted with the configured state policy")
+    return {"resource": resource, "binding": target.binding, "operation_id": uuid4().hex,
+            "namespace": target.namespace, "deployment": target.deployment, "upgrade_mode": target.upgrade_mode,
+            "uid": uid, "generation": generation, "nonce": nonce}
+
+
+def rollback_plan(entry, records, live):
+    candidates = hypotheses(records)
+    if not candidates or "target" not in candidates[0]:
+        raise HTTPException(409, "A deployment observed before the symptoms is required")
+    candidate = candidates[0]
+    revision = candidate["expected"]
+    expected = {"resource": candidate["target"], "revision": revision}
+    if revision <= 0 or revision != int(revision):
+        raise HTTPException(409, "A positive integer deployment revision is required")
+    if not live:
+        return expected
+    try:
+        target = target_for(entry["tenant"], entry["pipeline"], candidate["target"])
+    except ValueError:
+        raise HTTPException(503, "Rollback policy configuration is invalid")
+    if not target or os.getenv("SENTINEL_DEMO") == "1":
+        raise HTTPException(403, "This resource has no enabled Kubernetes rollback policy")
+    return {**expected, "binding": target.binding, "operation_id": uuid4().hex, "deployment": target.deployment,
+            "namespace": target.namespace, "container": target.container,
+            "current_image": target.current_image, "previous_image": target.previous_image}
+
+
 @app.post("/api/incidents/{incident}/plan")
-def plan(incident: int, account: Identity, live: bool = False):
+def plan(incident: int, account: Identity, live: bool = False, restart_resource: Name | None = None):
     require(account, "operator")
+    if restart_resource and live:
+        raise HTTPException(400, "Choose either a Kubernetes image rollback or a Flink restart")
+    kind = ("flink_stateful_restart" if restart_resource else
+            "kubernetes_image_rollback" if live else "simulate_rollback")
     tenant = account["tenant"]
     with database() as db:
         db.lock(tenant)
         entry = get_incident(db, tenant, incident)
         if entry["status"] == "awaiting_approval":
-            pending = db.execute("SELECT kind FROM actions WHERE tenant=? AND incident=? AND cycle=?",
+            pending = db.execute("SELECT kind,expected FROM actions WHERE tenant=? AND incident=? AND cycle=?",
                                  (tenant, incident, entry["cycle"])).fetchone()
-            if (pending["kind"] == "kubernetes_image_rollback") != live:
+            if pending["kind"] != kind or (restart_resource and json.loads(pending["expected"])["resource"] != restart_resource):
                 raise HTTPException(409, "A different remediation plan is already awaiting approval")
             return {"status": entry["status"]}
         if entry["status"] != "investigating":
             raise HTTPException(409, "Only an investigating incident can be planned")
-        candidates = hypotheses(timeline(db, tenant, incident))
-        if not candidates or "target" not in candidates[0]:
-            raise HTTPException(409, "A deployment observed before the symptoms is required")
-        candidate = candidates[0]
-        revision = candidate["expected"]
-        expected = {"resource": candidate["target"], "revision": revision}
-        if revision <= 0 or revision != int(revision):
-            raise HTTPException(409, "A positive integer deployment revision is required")
-        kind = "simulate_rollback"
-        if live:
-            try:
-                target = target_for(tenant, entry["pipeline"], candidate["target"])
-            except ValueError:
-                raise HTTPException(503, "Rollback policy configuration is invalid")
-            if not target or os.getenv("SENTINEL_DEMO") == "1":
-                raise HTTPException(403, "This resource has no enabled Kubernetes rollback policy")
-            kind = "kubernetes_image_rollback"
-            expected.update({"binding": target.binding, "operation_id": uuid4().hex, "deployment": target.deployment,
-                             "namespace": target.namespace, "container": target.container,
-                             "current_image": target.current_image, "previous_image": target.previous_image})
+        records = timeline(db, tenant, incident)
+        expected = restart_plan(entry, restart_resource, records) if restart_resource else rollback_plan(entry, records, live)
         cycle = entry["cycle"] + 1
         db.execute("UPDATE incidents SET cycle=? WHERE tenant=? AND id=?", (cycle, tenant, incident))
         db.execute("INSERT INTO actions VALUES (?,?,?,?,?,NULL,NULL,?)",
@@ -539,7 +573,9 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
                   "execute": ("approved", "verifying", "simulated"),
                   "verify": ("verifying", "resolved", "verified")}
         required, next_status, action_state = states[operation]
-        live = action and action["kind"] == "kubernetes_image_rollback"
+        live = action and action["kind"] in {"kubernetes_image_rollback", "flink_stateful_restart"}
+        restart = live and action["kind"] == "flink_stateful_restart"
+        name = "Flink restart" if restart else "Kubernetes image rollback"
         if live and operation == "execute":
             action_state = "applied"
         if action and action["state"] == action_state:
@@ -552,9 +588,9 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
             request = db.execute("SELECT actor FROM action_requests WHERE tenant=? AND incident=? AND cycle=?",
                                  key).fetchone()
             if not request or request["actor"] == account["actor"]:
-                raise HTTPException(403, "A different operator must approve this live rollback")
+                raise HTTPException(403, "A different operator must approve this live action")
         if live and operation in {"approve", "reject"}:
-            message = f"Operator {action_state} Kubernetes image rollback"
+            message = f"Operator {action_state} {name}"
         if operation == "execute":
             expected = json.loads(action["expected"])
             latest = db.execute(
@@ -563,21 +599,23 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
                 (tenant, entry["pipeline"], expected["resource"])).fetchone()
             if live:
                 if os.getenv("SENTINEL_DEMO") == "1":
-                    raise HTTPException(403, "Kubernetes rollback is disabled in demo mode")
+                    raise HTTPException(403, "Live remediation is disabled in demo mode")
                 try:
-                    target = target_for(tenant, entry["pipeline"], expected["resource"])
-                    outcome = (target.apply(int(expected["revision"]), expected["operation_id"])
-                               if target and target.binding == expected["binding"] else "stale")
+                    target = target_for(tenant, entry["pipeline"], expected["resource"], restart=restart)
+                    outcome = "stale"
+                    if target and target.binding == expected["binding"]:
+                        outcome = (target.apply(expected) if restart
+                                   else target.apply(int(expected["revision"]), expected["operation_id"]))
                 except (URLError, TimeoutError, ValueError, KeyError, TypeError):
                     audit(db, tenant, incident, account["actor"],
-                          "Kubernetes rollback outcome unconfirmed; repeat execution to reconcile")
+                          f"{name} outcome unconfirmed; repeat execution to reconcile")
                     return JSONResponse(status_code=502, content={
-                        "detail": "Kubernetes rollback outcome unconfirmed. Repeat execution to reconcile.",
+                        "detail": f"{name} outcome unconfirmed. Repeat execution to reconcile.",
                     })
                 if outcome == "stale":
-                    next_status, action_state, message = "investigating", "stale", "Kubernetes deployment or policy changed"
+                    next_status, action_state, message = "investigating", "stale", f"{name} target or policy changed"
                 else:
-                    message = "Kubernetes accepted the image rollback"
+                    message = f"Kubernetes accepted the {name}"
             elif not latest or latest["value"] != expected["revision"]:
                 next_status, action_state, message = "investigating", "stale", "Deployment revision changed before simulation"
             if next_status == "verifying":
@@ -590,15 +628,16 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
             elif live:
                 expected = json.loads(action["expected"])
                 try:
-                    target = target_for(tenant, entry["pipeline"], expected["resource"])
-                    rollout = (target.rollout_complete(expected["operation_id"])
-                               if target and target.binding == expected["binding"] else "stale")
+                    target = target_for(tenant, entry["pipeline"], expected["resource"], restart=restart)
+                    rollout = "stale"
+                    if target and target.binding == expected["binding"]:
+                        rollout = target.rollout_complete(expected if restart else expected["operation_id"])
                 except (URLError, TimeoutError, ValueError, KeyError, TypeError):
-                    raise HTTPException(502, "Kubernetes rollout status unavailable")
+                    raise HTTPException(502, f"{name} status unavailable")
                 if rollout == "pending":
-                    raise HTTPException(409, "Waiting for the Kubernetes rollout to complete")
+                    raise HTTPException(409, f"Waiting for the {name} rollout to complete")
                 if rollout in {"stale", "failed"}:
-                    next_status, action_state, message = "investigating", rollout, f"Kubernetes rollout {rollout}"
+                    next_status, action_state, message = "investigating", rollout, f"{name} rollout {rollout}"
                 else:
                     next_status, action_state, message = verify(db, tenant, incident, action["executed"])
             else:

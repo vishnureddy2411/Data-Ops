@@ -108,11 +108,18 @@ function renderIncident(incident) {
   };
   const action = incident.actions[0];
   const live = action?.kind === "kubernetes_image_rollback";
+  const restart = action?.kind === "flink_stateful_restart";
+  if (restart) {
+    choices.awaiting_approval[0][0] = "Approve Flink restart";
+    choices.approved[0][0] = "Start Flink restart";
+  }
   if (live) {
     choices.awaiting_approval[0][0] = "Approve image rollback";
     choices.approved[0][0] = "Apply image rollback";
   }
-  if (action) heading.append(node("p", (live ? "Kubernetes image rollback · " : "Simulated rollback · ") + action.expected.resource +
+  if (restart) heading.append(node("p", "Flink restart · " + action.expected.resource +
+    " · " + action.expected.upgrade_mode + " · " + label(action.state), "empty"));
+  if (action && !restart) heading.append(node("p", (live ? "Kubernetes image rollback · " : "Simulated rollback · ") + action.expected.resource +
     " at revision " + action.expected.revision + " · " + label(action.state), "empty"));
   if (live) heading.append(node("p", action.expected.namespace + "/" + action.expected.deployment +
     " · " + action.expected.container + " → " + action.expected.previous_image, "muted"));
@@ -134,6 +141,15 @@ function renderIncident(incident) {
         await refresh();
       }, livePlan);
       actions.append(livePlan);
+    }
+    for (const resource of incident.flink_restart_resources) {
+      const restartPlan = node("button", "Plan Flink restart · " + resource);
+      restartPlan.onclick = () => run(async () => {
+        const query = new URLSearchParams({ restart_resource: resource });
+        await api("/api/incidents/" + incident.id + "/plan?" + query, "POST");
+        await refresh();
+      }, restartPlan);
+      actions.append(restartPlan);
     }
     if (reasoningEnabled) {
       const analyze = node("button", "Generate advisory diagnosis");
