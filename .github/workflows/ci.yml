@@ -100,7 +100,7 @@ jobs:
         with:
           cluster_name: sentinel-ci
       - run: pip install -r requirements-dev.txt
-      - run: kubectl apply --dry-run=server -k deploy/k8s
+      - run: bash scripts/pilot-preflight-ci.sh
       - run: bash scripts/kubernetes-smoke.sh
       - run: bash scripts/deployment-smoke.sh
   flink-smoke:
