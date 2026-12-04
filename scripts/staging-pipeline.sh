@@ -5,6 +5,11 @@ compose=(docker compose -p sentinel-pilot -f compose.yaml -f scripts/staging-pip
 work_dir="$(mktemp -d)"
 forward_pid=
 cleanup() {
+  local status=$?
+  if (( status )); then
+    "${compose[@]}" logs --tail 60 || true
+    if [[ -f "$work_dir/port-forward.log" ]]; then cat "$work_dir/port-forward.log"; fi
+  fi
   if [[ -n "$forward_pid" ]]; then kill "$forward_pid" 2>/dev/null || true; fi
   "${compose[@]}" down --volumes
   rm -f "$work_dir/kafka.jar" "$work_dir/port-forward.log"
