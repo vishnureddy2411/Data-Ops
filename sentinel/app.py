@@ -10,10 +10,11 @@ from typing import Annotated, Literal
 from urllib.error import URLError
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
+from psycopg_pool import PoolTimeout, TooManyRequests
 from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, field_validator
 
 from .ai_budget import reserve
@@ -25,7 +26,7 @@ from .notifications import configured_webhooks, queue as queue_notification, wor
 from .oidc import verified_account
 from .rate_limit import take
 from .reasoning import analyze
-from .storage import database
+from .storage import database, server_pool
 
 ROOT = Path(__file__).parent
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -41,6 +42,13 @@ def now():
 
 @asynccontextmanager
 async def lifespan(_app):
+    with server_pool():
+        async with runtime():
+            yield
+
+
+@asynccontextmanager
+async def runtime():
     browser_config()
     with database(system=True) as db:
         if not db.postgres or os.getenv("SENTINEL_MIGRATE_ON_STARTUP", "1") == "1":
@@ -81,6 +89,13 @@ app.add_middleware(HTTPSecurity)
 app.add_middleware(RequestLog)
 app.include_router(browser_auth)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+
+
+@app.exception_handler(PoolTimeout)
+@app.exception_handler(TooManyRequests)
+async def database_busy(_request, _error):
+    return JSONResponse({"detail": "Database is temporarily busy"}, status_code=503,
+                        headers={"Retry-After": "3"})
 
 
 def identity(request: Request, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]):
@@ -380,13 +395,26 @@ def readiness():
     return {"status": "ready"}
 
 
+def count_incidents(db, tenant):
+    rows = db.execute(
+        "SELECT status,COUNT(*) AS count FROM incidents WHERE tenant=? GROUP BY status", (tenant,))
+    return {row["status"]: row["count"] for row in rows}
+
+
+@app.get("/api/incidents/summary")
+def incident_summary(account: Identity):
+    with database(account["tenant"]) as db:
+        counts = count_incidents(db, account["tenant"])
+    resolved = counts.get("resolved", 0)
+    return {"open": sum(counts.values()) - resolved, "awaiting_approval": counts.get("awaiting_approval", 0),
+            "resolved": resolved}
+
+
 @app.get("/api/metrics", response_class=PlainTextResponse)
 def metrics(account: Identity):
     tenant = account["tenant"]
     with database(tenant) as db:
-        incidents = db.execute(
-            "SELECT status,COUNT(*) AS count FROM incidents WHERE tenant=? GROUP BY status", (tenant,))
-        status_counts = {row["status"]: row["count"] for row in incidents}
+        status_counts = count_incidents(db, tenant)
         actions = db.execute(
             "SELECT state,COUNT(*) AS count FROM actions WHERE tenant=? GROUP BY state", (tenant,))
         action_counts = {row["state"]: row["count"] for row in actions}
@@ -422,11 +450,18 @@ def receive_lineage(event: LineageEvent, account: Identity):
 
 
 @app.get("/api/incidents")
-def incidents(account: Identity):
+def incidents(account: Identity, response: Response, limit: Annotated[int, Query(ge=1, le=200)] = 100,
+              before: Annotated[int | None, Query(ge=1, le=9223372036854775807)] = None):
+    query = "SELECT id,pipeline,status,opened,updated FROM incidents WHERE tenant=?"
+    parameters = [account["tenant"]]
+    if before is not None:
+        query += " AND id<?"
+        parameters.append(before)
     with database(account["tenant"]) as db:
-        return [dict(row) for row in db.execute(
-            "SELECT id,pipeline,status,opened,updated FROM incidents WHERE tenant=? ORDER BY id DESC",
-            (account["tenant"],))]
+        rows = list(db.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit + 1)))
+    if len(rows) > limit:
+        response.headers["X-Next-Before"] = str(rows[limit - 1]["id"])
+    return [dict(row) for row in rows[:limit]]
 
 
 @app.get("/api/incidents/{incident}")

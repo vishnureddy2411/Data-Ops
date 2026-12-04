@@ -14,14 +14,16 @@ let demoEnabled;
 let reasoningEnabled;
 let ssoEnabled;
 let selected;
+let pageCursors = [null];
 
-async function api(path, method = "GET") {
+async function api(path, method = "GET", metadata = null) {
   const response = await fetch(path, {
     method,
     headers: token ? { Authorization: "Bearer " + token } : {},
   });
   const data = await response.json();
   if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Request failed");
+  if (metadata) metadata(response.headers);
   return data;
 }
 
@@ -64,12 +66,18 @@ function panel(title, items, empty) {
 }
 
 async function refresh() {
-  const incidents = await api("/api/incidents");
-  if (!incidents.some((item) => item.id === selected)) selected = incidents[0]?.id;
+  const query = new URLSearchParams({ limit: 50 });
+  if (pageCursors.at(-1)) query.set("before", pageCursors.at(-1));
+  let nextPage;
+  const [incidents, summary] = await Promise.all([
+    api("/api/incidents?" + query, "GET", (headers) => { nextPage = headers.get("X-Next-Before"); }),
+    api("/api/incidents/summary"),
+  ]);
+  selected ??= incidents[0]?.id;
   const counts = [
-    ["Open incidents", incidents.filter((item) => item.status !== "resolved").length],
-    ["Awaiting approval", incidents.filter((item) => item.status === "awaiting_approval").length],
-    ["Verified recoveries", incidents.filter((item) => item.status === "resolved").length],
+    ["Open incidents", summary.open],
+    ["Awaiting approval", summary.awaiting_approval],
+    ["Verified recoveries", summary.resolved],
   ];
   byId("stats").replaceChildren(...counts.map(([title, count]) => {
     const stat = node("div", title, "stat");
@@ -84,6 +92,26 @@ async function refresh() {
     return button;
   }));
   if (!incidents.length) byId("queue").append(node("p", "No incidents recorded.", "empty"));
+  const previous = byId("previous-incidents");
+  const next = byId("next-incidents");
+  previous.hidden = pageCursors.length === 1;
+  next.hidden = !nextPage;
+  const changePage = (cursors, button) => run(async () => {
+    const priorCursors = pageCursors;
+    const priorSelection = selected;
+    pageCursors = cursors;
+    selected = undefined;
+    try {
+      await refresh();
+    } catch (error) {
+      pageCursors = priorCursors;
+      selected = priorSelection;
+      throw error;
+    }
+  }, button);
+  previous.onclick = () => changePage(pageCursors.slice(0, -1), previous);
+  next.onclick = () => changePage([...pageCursors, nextPage], next);
+
   if (!selected) {
     byId("detail").replaceChildren(panel("Incident details", [], "An incident will appear here when telemetry crosses a threshold."));
     return;
@@ -235,6 +263,7 @@ byId("signout").onclick = (event) => run(async () => {
 }, event.currentTarget);
 byId("demo").onclick = (event) => run(async () => {
   selected = (await api("/api/demo/incident", "POST")).incident_id;
+  pageCursors = [null];
   await refresh();
 }, event.currentTarget);
 
