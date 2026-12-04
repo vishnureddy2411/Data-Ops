@@ -19,7 +19,7 @@ from sentinel.app import app
 
 
 def replay(client, index, prefix):
-    observed = datetime.now(UTC)
+    observed = datetime.now(UTC) - timedelta(seconds=3)
     pipeline = f"{prefix}-{index}"
     scenario = index % 4
     expected = ("Recent deployment may have reduced throughput"
