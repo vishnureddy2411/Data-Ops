@@ -16,7 +16,7 @@ docker load -i dataops-sentinel-0.4.0.tar.gz
 docker run --rm -p 127.0.0.1:3000:3000 -e SENTINEL_DEMO=1 dataops-sentinel:0.4.0
 ```
 
-The prebuilt CI image targets Linux amd64. On Arm, build from the checkout with Docker Compose. The archive is checked in CI by downloading it again and running the on-image demo workflow.
+The prebuilt CI image targets Linux amd64. On Arm, build from the checkout with Docker Compose. The archive is checked in CI by downloading it again and running the demo from the restored image.
 
 Repository maintainers can rerun the complete disposable staging suite from **Actions → CI → Run workflow** on `main`. It tests Kafka, PostgreSQL, Kubernetes pod replacement and image rollback, and Flink monitoring and savepoint restart. The GitHub runners finish and tear down after the run.
 

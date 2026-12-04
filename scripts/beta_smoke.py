@@ -3,6 +3,7 @@
 import argparse
 import json
 import time
+from http.client import RemoteDisconnected
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -20,7 +21,7 @@ def verify(base_url):
         try:
             assert call("/ready") == {"status": "ready"}
             break
-        except URLError:
+        except (URLError, RemoteDisconnected, ConnectionResetError, TimeoutError):
             if time.monotonic() >= deadline:
                 raise
             time.sleep(1)
