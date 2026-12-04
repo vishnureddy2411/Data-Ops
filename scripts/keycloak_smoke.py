@@ -90,17 +90,17 @@ def browser_check(cert, passwords):
             page.locator('[name="username"]').fill(role)
             page.locator('[name="password"]').fill(passwords[role])
             page.locator("#kc-login").click()
-            session = ORIGIN + "/api/session"
+            session_status = "() => fetch('/api/session').then(response => response.status)"
             if role == "unmapped":
                 expect(page.get_by_role("status")).to_contain_text("Sign-in failed")
-                assert page.request.get(session).status == 401
+                assert page.evaluate(session_status) == 401
             else:
                 expect(page.locator("#tenant")).to_have_text(f"staging / {role}")
-                identity = page.request.get(session).json()
+                identity = page.evaluate("() => fetch('/api/session').then(response => response.json())")
                 assert identity["tenant"] == "staging" and identity["role"] == role, identity
                 page.get_by_role("button", name="Sign out").click()
                 expect(page.get_by_role("link", name="Sign in with your identity provider")).to_be_visible()
-                assert page.request.get(session).status == 401
+                assert page.evaluate(session_status) == 401
             page.context.close()
         browser.close()
 
