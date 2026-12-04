@@ -118,7 +118,7 @@ jobs:
           tar -xzf "$archive" -C "$scan_dir" trivy
           "$scan_dir/trivy" image --image-src docker --scanners vuln --format json \
             --output sentinel-image-vulnerabilities.json --timeout 8m dataops-sentinel:0.4.0
-          jq '[.Results[]? | .Vulnerabilities[]?] | group_by(.Severity) | map({severity: .[0].Severity, findings: length})' sentinel-image-vulnerabilities.json
+          jq '[.Results[]? | .Vulnerabilities[]?] | group_by(.Severity) | map({severity: .[0].Severity, findings: length, with_published_fix: map(select((.FixedVersion // "") != "")) | length})' sentinel-image-vulnerabilities.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sentinel-image-vulnerabilities
