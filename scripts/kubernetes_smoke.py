@@ -53,9 +53,9 @@ def exercise(client):
     incident = evidence("consumer_lag", "kafka", "kafka/payments", 5, 2, observed)["incident_id"]
     route = f"/api/incidents/{incident}/"
     post(route + "plan?live=true")
-    post(route + "execute", expected=409)
-    post(route + "approve")
-    assert post(route + "execute")["status"] == "verifying"
+    post(route + "execute?cycle=1", expected=409)
+    post(route + "approve?cycle=1")
+    assert post(route + "execute?cycle=1")["status"] == "verifying"
     for _ in range(2):
         for signal, source, resource in (
             ("consumer_lag", "kafka", "kafka/payments"),

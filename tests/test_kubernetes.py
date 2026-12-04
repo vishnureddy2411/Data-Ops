@@ -48,8 +48,12 @@ class KubernetesWorkflow(IncidentFixture):
             self.post("plan?live=true", "awaiting_approval")
             self.assertEqual(self.client.post(self.incident + "/execute").status_code, 409)
             self.assertEqual(calls, [])
+            self.assertEqual(self.client.post(self.incident + "/approve").status_code, 409)
             self.post("approve", "approved")
-            self.assertEqual(self.client.post(self.incident + "/execute").status_code, 502)
+            self.assertEqual(self.client.post(self.incident + "/execute").status_code, 409)
+            self.assertEqual(self.client.post(self.incident + "/execute?cycle=2").status_code, 409)
+            self.assertEqual(calls, [])
+            self.assertEqual(self.client.post(self.incident + "/execute?cycle=1").status_code, 502)
             self.post("execute", "verifying")
             self.post("execute", "verifying")
             self.assertEqual(len(calls), 3)
@@ -82,7 +86,7 @@ class KubernetesWorkflow(IncidentFixture):
             self.client.headers["Authorization"] = "Bearer planner"
             self.assertTrue(self.client.get(self.incident).json()["live_rollback_available"])
             self.post("plan?live=true", "awaiting_approval")
-            self.assertEqual(self.client.post(self.incident + "/approve").status_code, 403)
+            self.assertEqual(self.client.post(self.incident + "/approve?cycle=1").status_code, 403)
             self.client.headers["Authorization"] = "Bearer reviewer"
             self.post("approve", "approved")
             self.assertEqual(self.client.get(self.incident).json()["actions"][0]["actor"], "reviewer")
