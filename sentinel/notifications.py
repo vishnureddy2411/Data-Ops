@@ -51,7 +51,10 @@ def queue(db, tenant, incident, pipeline, event):
 def deliver(url, entry):
     pipeline = entry["pipeline"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     event = entry["event"].replace("_", " ")
-    body = json.dumps({"text": f"DataOps Sentinel incident #{entry['incident']} ({pipeline}) is {event}."}).encode()
+    body = json.dumps({
+        "text": f"DataOps Sentinel incident #{entry['incident']} ({pipeline}) is {event}.",
+        "unfurl_links": False, "unfurl_media": False,
+    }).encode()
     request = Request(url, body, {"Content-Type": "application/json"}, method="POST")
     with build_opener(NoRedirect()).open(request, timeout=10) as response:
         if response.read(128).strip() != b"ok":

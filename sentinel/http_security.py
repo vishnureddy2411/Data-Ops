@@ -1,0 +1,81 @@
+"""Limit API request bodies and set browser isolation headers."""
+
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.responses import JSONResponse
+
+MAX_API_BODY = 256 * 1024
+UI_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; "
+    "connect-src 'self'; img-src 'self'; base-uri 'none'; "
+    "form-action 'self'; frame-ancestors 'none'"
+)
+
+
+class HTTPSecurity:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope["path"]
+        api = path.startswith("/api/")
+
+        async def protected_send(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["x-content-type-options"] = "nosniff"
+                headers["x-frame-options"] = "DENY"
+                headers["referrer-policy"] = "no-referrer"
+                if api:
+                    headers["cache-control"] = "no-store"
+                if path == "/":
+                    headers["content-security-policy"] = UI_POLICY
+            await send(message)
+
+        if api and scope["method"] in {"POST", "PUT", "PATCH"}:
+            headers = Headers(scope=scope)
+            size_headers = headers.getlist("content-length")
+            if size_headers and (len(size_headers) != 1 or not size_headers[0].isascii()
+                                 or not size_headers[0].isdigit() or len(size_headers[0]) > 20):
+                await JSONResponse({"detail": "Invalid content length"}, status_code=400)(
+                    scope, receive, protected_send,
+                )
+                return
+            size = int(size_headers[0]) if size_headers else 0
+            if size > MAX_API_BODY:
+                await self.reject(scope, receive, protected_send)
+                return
+
+            body = bytearray()
+            more = True
+            while more:
+                event = await receive()
+                if event["type"] == "http.disconnect":
+                    return
+                chunk = event.get("body", b"")
+                if len(body) + len(chunk) > MAX_API_BODY:
+                    await self.reject(scope, receive, protected_send)
+                    return
+                body.extend(chunk)
+                more = event.get("more_body", False)
+
+            replayed = False
+
+            async def replay():
+                nonlocal replayed
+                if replayed:
+                    return await receive()
+                replayed = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+            await self.app(scope, replay, protected_send)
+            return
+
+        await self.app(scope, receive, protected_send)
+
+    @staticmethod
+    async def reject(scope, receive, send):
+        await JSONResponse({"detail": "Request body exceeds 256 KiB"}, status_code=413)(scope, receive, send)

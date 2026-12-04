@@ -35,6 +35,8 @@ spec:
           env:
             - name: SENTINEL_DEMO
               value: "0"
+            - name: SENTINEL_SEPARATE_ROLLBACK_APPROVER
+              value: "1"
             - name: SENTINEL_DATABASE_URL
               valueFrom:
                 secretKeyRef:

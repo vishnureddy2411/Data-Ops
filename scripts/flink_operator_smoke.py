@@ -30,9 +30,9 @@ def exercise(client):
     incident = send("backpressure", "flink", resource, 0.9)
     route = f"/api/incidents/{incident}/"
     client.post(route + "plan", params={"restart_resource": resource}).raise_for_status()
-    assert client.post(route + "execute").status_code == 409
-    client.post(route + "approve").raise_for_status()
-    response = client.post(route + "execute")
+    assert client.post(route + "execute?cycle=1").status_code == 409
+    client.post(route + "approve?cycle=1").raise_for_status()
+    response = client.post(route + "execute?cycle=1")
     response.raise_for_status()
     assert response.json()["status"] == "verifying", response.text
     for _ in range(2):

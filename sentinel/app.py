@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, field_validator
 
 from .embeddings import configuration as embedding_config, embed
+from .http_security import HTTPSecurity
 from .kubernetes import target_for
 from .notifications import configured_webhooks, queue as queue_notification, worker as notification_worker
 from .oidc import account_for, jwt
@@ -71,6 +72,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="DataOps Sentinel", version="0.4.0", lifespan=lifespan)
+app.add_middleware(HTTPSecurity)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
@@ -80,7 +82,7 @@ def identity(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends
         accounts.setdefault("sentinel-demo-local", {
             "tenant": "sandbox", "actor": "demo-operator", "role": "operator",
         })
-    if credentials:
+    if credentials and len(credentials.credentials) <= 16_384:
         for token, account in accounts.items():
             if secrets.compare_digest(token.encode(), credentials.credentials.encode()):
                 return account
@@ -560,7 +562,8 @@ def plan(incident: int, account: Identity, live: bool = False, restart_resource:
 
 
 @app.post("/api/incidents/{incident}/{operation}")
-def operate(incident: int, operation: Literal["approve", "reject", "execute", "verify"], account: Identity):
+def operate(incident: int, operation: Literal["approve", "reject", "execute", "verify"], account: Identity,
+            cycle: Annotated[int | None, Query(ge=1)] = None):
     require(account, "operator")
     tenant = account["tenant"]
     with database(tenant) as db:
@@ -575,6 +578,9 @@ def operate(incident: int, operation: Literal["approve", "reject", "execute", "v
         required, next_status, action_state = states[operation]
         live = action and action["kind"] in {"kubernetes_image_rollback", "flink_stateful_restart"}
         restart = live and action["kind"] == "flink_stateful_restart"
+        if operation in {"approve", "reject", "execute"}:
+            if (live and cycle is None) or (cycle is not None and cycle != entry["cycle"]):
+                raise HTTPException(409, "Refresh the incident and confirm the current action cycle")
         name = "Flink restart" if restart else "Kubernetes image rollback"
         if live and operation == "execute":
             action_state = "applied"
@@ -676,6 +682,12 @@ def verify(db, tenant, incident, executed):
     evidence = timeline(db, tenant, incident)
     required = {(row["signal"], row["resource"]) for row in evidence
                 if row["signal"] in HEALTH_SIGNALS and row["value"] > row["threshold"]}
+    original_thresholds = {}
+    for row in evidence:
+        if row["timestamp"] <= executed and row["signal"] in HEALTH_SIGNALS:
+            key = (row["signal"], row["resource"])
+            original_thresholds[key] = min(original_thresholds.get(key, row["threshold"]), row["threshold"])
+    required.update(key for key in original_thresholds if key[0] in VERIFY_SIGNALS)
     missing = VERIFY_SIGNALS - {signal for signal, _ in required}
     required.update((signal, None) for signal in missing)
     minimum_span = timedelta(seconds=int(os.getenv("SENTINEL_VERIFY_MIN_SECONDS", "0")))
@@ -685,7 +697,10 @@ def verify(db, tenant, incident, executed):
         for row in evidence:
             if (row["timestamp"] > executed and row["signal"] == signal
                     and (resource is None or row["resource"] == resource)):
-                breached = row["value"] > row["threshold"]
+                threshold = min(row["threshold"], original_thresholds.get(
+                    (row["signal"], row["resource"]), row["threshold"],
+                ))
+                breached = row["value"] > threshold
                 readings[row["timestamp"]] = readings.get(row["timestamp"], False) or breached
         if any(list(readings.values())[-2:]):
             return "investigating", "failed", f"Recovery check failed for {signal}"

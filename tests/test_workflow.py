@@ -49,6 +49,9 @@ class IncidentFixture(TestCase):
         self.incident = f"/api/incidents/{result.json()['incident_id']}"
 
     def post(self, operation, expected):
+        if operation in {"approve", "reject", "execute"}:
+            action = self.client.get(self.incident).json()["actions"][0]
+            operation = f"{operation}?cycle={action['cycle']}"
         response = self.client.post(f"{self.incident}/{operation}")
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["status"], expected)
@@ -264,3 +267,36 @@ class Workflow(IncidentFixture):
                 with database("sandbox") as db:
                     db.execute("INSERT INTO incidents VALUES (?,?,?,?,?,?,0)",
                                ("other", 100, "wrong-tenant", "investigating", "now", "now"))
+
+    def test_http_security_headers_and_streamed_body_limit(self):
+        home = self.client.get("/")
+        self.assertIn("frame-ancestors 'none'", home.headers["content-security-policy"])
+        self.assertEqual(home.headers["x-content-type-options"], "nosniff")
+        self.assertEqual(self.client.get(self.incident).headers["cache-control"], "no-store")
+        route = "/api/evidence"
+        oversized = b"x" * (256 * 1024 + 1)
+        self.assertEqual(self.client.post(route, content=oversized).status_code, 413)
+        stream = (b"x" * 1024 for _ in range(257))
+        self.assertEqual(self.client.post(route, content=stream).status_code, 413)
+        self.assertEqual(self.client.post(route, headers={"Content-Length": "not-a-size"}).status_code, 400)
+        self.assertEqual(self.client.get(self.incident, headers={
+            "Authorization": "Bearer " + "x" * 16_385,
+        }).status_code, 401)
+
+    def test_stale_approval_cannot_approve_a_replacement_plan(self):
+        self.post("plan", "awaiting_approval")
+        self.post("reject", "investigating")
+        self.post("plan", "awaiting_approval")
+        self.assertEqual(self.client.post(self.incident + "/approve?cycle=1").status_code, 409)
+        self.assertEqual(self.client.get(self.incident).json()["status"], "awaiting_approval")
+        self.post("approve", "approved")
+
+    def test_recovery_rejects_raising_the_lag_threshold(self):
+        self.post("plan", "awaiting_approval")
+        self.post("approve", "approved")
+        self.post("execute", "verifying")
+        for index in range(2):
+            self.signal("kafka", "consumer_lag", "kafka/payments.raw", 25000, 99999, f"raised-{index}")
+        self.post("verify", "investigating")
+        detail = self.client.get(self.incident).json()
+        self.assertIn("Recovery check failed for consumer_lag", detail["audit"][-1]["event"])

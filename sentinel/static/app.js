@@ -39,6 +39,7 @@ async function run(operation, button) {
 async function connect() {
   user = await api("/api/session");
   sessionStorage.setItem("sentinel-token", token);
+  byId("token").value = "";
   byId("login").hidden = true;
   byId("workspace").hidden = false;
   byId("signout").hidden = false;
@@ -128,7 +129,9 @@ function renderIncident(incident) {
       if (operation === "plan" && !incident.hypotheses.some((item) => item.target)) continue;
       const button = node("button", name, actions.children.length ? "" : "primary");
       button.onclick = () => run(async () => {
-        await api("/api/incidents/" + incident.id + "/" + operation, "POST");
+        const cycle = action && ["approve", "reject", "execute"].includes(operation)
+          ? "?cycle=" + action.cycle : "";
+        await api("/api/incidents/" + incident.id + "/" + operation + cycle, "POST");
         await refresh();
         if (operation === "verify") await searchMemory();
       }, button);

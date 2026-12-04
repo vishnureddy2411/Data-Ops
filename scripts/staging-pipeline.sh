@@ -21,6 +21,7 @@ trap cleanup EXIT
 python -m scripts.staging_pipeline prepare
 connector=https://repo.maven.apache.org/maven2/org/apache/flink/flink-sql-connector-kafka/3.4.0-1.20/flink-sql-connector-kafka-3.4.0-1.20.jar
 curl -fsSL --retry 3 "$connector" -o "$work_dir/kafka.jar"
+printf '%s  %s\n' b860724fd97d7da0901bfc3859680442f4c1aa2b35ab944407558b393a1cf93e "$work_dir/kafka.jar" | sha256sum -c -
 "${compose[@]}" cp "$work_dir/kafka.jar" flink-jobmanager:/tmp/sentinel-kafka.jar
 "${compose[@]}" cp scripts/staging-pipeline.sql flink-jobmanager:/tmp/staging-pipeline.sql
 "${compose[@]}" exec -T flink-jobmanager ./bin/sql-client.sh -j /tmp/sentinel-kafka.jar -f /tmp/staging-pipeline.sql
