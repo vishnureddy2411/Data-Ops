@@ -85,7 +85,7 @@ Set `SENTINEL_DATABASE_URL` to a PostgreSQL connection string to use a shared da
 
 The CI suite runs against both SQLite and a PostgreSQL service. For a disposable local PostgreSQL database, set `SENTINEL_TEST_POSTGRES` to its DSN when running the tests. The fixture creates and drops one temporary schema per test.
 
-The native Kafka monitor uses committed group offsets and partition high watermarks. It requires topic and consumer-group describe permissions and rejects missing offsets instead of pretending an uninitialized group has zero lag. Set `client_config_env` to the name of an environment variable holding librdkafka connection options, such as SASL and TLS settings. The collector uses a read-only AdminClient and does not change offsets. For a disposable broker integration test, set `SENTINEL_TEST_KAFKA` to its bootstrap address.
+The native Kafka monitor uses committed group offsets and partition high watermarks. It requires topic and consumer-group describe permissions and rejects missing offsets instead of pretending an uninitialized group has zero lag. Set `client_config_env` to the name of an environment variable holding librdkafka connection options, such as SASL and TLS settings. The collector reads topic metadata, end offsets, and committed offsets without joining the group or changing its offsets. For a disposable broker integration test, set `SENTINEL_TEST_KAFKA` to its bootstrap address.
 
 ## Enterprise access tokens and scheduled verification
 

@@ -37,6 +37,9 @@ class KafkaIntegration(TestCase):
         self.assertEqual(producer.flush(15), 0)
         monitor = Kafka(kind="kafka", bootstrap_servers=bootstrap, group=group, topic=topic,
                         pipeline="payments", resource=f"kafka/{topic}", threshold=4)
+        with self.assertRaisesRegex(ValueError, "no committed offset|Kafka offset query failed"):
+            list(monitor.poll(datetime.now(UTC)))
+
         consumer = Consumer({
             "bootstrap.servers": bootstrap, "group.id": group,
             "enable.auto.commit": False, "auto.offset.reset": "earliest",

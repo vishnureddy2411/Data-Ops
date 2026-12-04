@@ -26,4 +26,4 @@ curl -fsSL --retry 3 "$connector" -o "$work_dir/kafka.jar"
 "${compose[@]}" exec -T flink-jobmanager ./bin/sql-client.sh -j /tmp/sentinel-kafka.jar -f /tmp/staging-pipeline.sql
 kubectl --namespace=sentinel-ha port-forward service/dataops-sentinel 31104:3000 >"$work_dir/port-forward.log" 2>&1 &
 forward_pid=$!
-python -m scripts.staging_pipeline observe
+python -X faulthandler -m scripts.staging_pipeline observe
