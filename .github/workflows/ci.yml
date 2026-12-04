@@ -1,5 +1,5 @@
 name: CI
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -60,6 +60,7 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         id: archive
         continue-on-error: true
@@ -81,6 +82,11 @@ jobs:
           gzip -t dataops-sentinel-0.4.0.tar.gz
           docker load -i dataops-sentinel-0.4.0.tar.gz
           docker run --rm --entrypoint python dataops-sentinel:0.4.0 -c 'from sentinel.app import app; assert app.version == "0.4.0"'
+      - name: Exercise the downloaded beta image
+        run: |
+          docker run --rm -d --name sentinel-beta-test -p 127.0.0.1:3000:3000 -e SENTINEL_DEMO=1 dataops-sentinel:0.4.0
+          trap 'docker stop sentinel-beta-test >/dev/null' EXIT
+          python3 scripts/beta_smoke.py
   kubernetes-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
