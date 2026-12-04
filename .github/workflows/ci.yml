@@ -31,20 +31,23 @@ jobs:
             -e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 \
             -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT \
             -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:59092 \
-            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 apache/kafka-native:4.0.0
+            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 apache/kafka:4.0.0
       - run: python -m unittest discover -s tests -v
         env:
           SENTINEL_TEST_KAFKA: 127.0.0.1:59092
           SENTINEL_TEST_POSTGRES: postgresql://postgres:sentinel-test-only@localhost:5432/postgres
+      - name: Show Kafka diagnostics on failure
+        if: failure()
+        run: docker logs --tail 100 sentinel-kafka-test
       - run: python -m scripts.benchmark --pipelines 24 --workers 4
       - run: docker build -t dataops-sentinel:0.4.0 .
       - name: Save tested container for deployment
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         run: |
           docker save dataops-sentinel:0.4.0 | gzip -1 > dataops-sentinel-0.4.0.tar.gz
           sha256sum dataops-sentinel-0.4.0.tar.gz > dataops-sentinel-0.4.0.tar.gz.sha256
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         with:
           name: dataops-sentinel-0.4.0
           path: |
@@ -52,6 +55,32 @@ jobs:
             dataops-sentinel-0.4.0.tar.gz.sha256
           if-no-files-found: error
           compression-level: 0
+  verify-release-archive:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        id: archive
+        continue-on-error: true
+        with:
+          name: dataops-sentinel-0.4.0
+          path: release-readback
+      - name: Wait before retrying an unavailable archive
+        if: steps.archive.outcome == 'failure'
+        run: sleep 10
+      - uses: actions/download-artifact@v4
+        if: steps.archive.outcome == 'failure'
+        with:
+          name: dataops-sentinel-0.4.0
+          path: release-readback
+      - name: Verify the uploaded archive
+        working-directory: release-readback
+        run: |
+          sha256sum -c dataops-sentinel-0.4.0.tar.gz.sha256
+          gzip -t dataops-sentinel-0.4.0.tar.gz
+          docker load -i dataops-sentinel-0.4.0.tar.gz
+          docker run --rm --entrypoint python dataops-sentinel:0.4.0 -c 'from sentinel.app import app; assert app.version == "0.4.0"'
   kubernetes-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
