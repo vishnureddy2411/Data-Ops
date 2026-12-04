@@ -8,23 +8,74 @@ operator="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 viewer="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 other="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 db_app="$(python -c 'import secrets; print(secrets.token_hex(24))')"
+db_migrate="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 collector="$(python -c 'import secrets; print(secrets.token_hex(24))')"
-for value in "$secret" "$operator" "$viewer" "$other" "$db_app" "$collector"; do echo "::add-mask::$value"; done
+for value in "$secret" "$operator" "$viewer" "$other" "$db_app" "$db_migrate" "$collector"; do echo "::add-mask::$value"; done
 kubectl -n "$namespace" create secret generic sentinel-db --from-literal=POSTGRES_PASSWORD="$secret"
 accounts="$(printf '{"%s":{"tenant":"smoke","actor":"operator","role":"operator"},"%s":{"tenant":"smoke","actor":"viewer","role":"viewer"},"%s":{"tenant":"other","actor":"other","role":"viewer"},"%s":{"tenant":"smoke","actor":"collector","role":"collector"}}' "$operator" "$viewer" "$other" "$collector")"
 kubectl -n "$namespace" create secret generic dataops-sentinel-runtime \
   --from-literal="SENTINEL_DATABASE_URL=postgresql://sentinel_app:$db_app@sentinel-db:5432/sentinel" \
-  --from-literal="SENTINEL_ACCOUNTS=$accounts"
+  --from-literal="SENTINEL_ACCOUNTS=$accounts" \
+  --from-literal=SENTINEL_MIGRATE_ON_STARTUP=0
 kubectl -n "$namespace" apply -f scripts/deployment-smoke-db.yaml
 kubectl -n "$namespace" rollout status deployment/sentinel-db --timeout=180s
 pg=(kubectl -n "$namespace" exec -i deployment/sentinel-db --)
-"${pg[@]}" psql -U postgres -v ON_ERROR_STOP=1 -v "app_password=$db_app" <<'SQL'
+"${pg[@]}" psql -U postgres -v ON_ERROR_STOP=1 -v "app_password=$db_app" -v "migration_password=$db_migrate" <<'SQL'
 CREATE ROLE sentinel_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'app_password';
-CREATE DATABASE sentinel OWNER sentinel_app;
+CREATE ROLE sentinel_migrator LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'migration_password';
+CREATE DATABASE sentinel OWNER sentinel_migrator;
+\connect sentinel
+GRANT CONNECT ON DATABASE sentinel TO sentinel_app;
+GRANT USAGE ON SCHEMA public TO sentinel_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE sentinel_migrator IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE ON TABLES TO sentinel_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE sentinel_migrator IN SCHEMA public
+    GRANT USAGE ON SEQUENCES TO sentinel_app;
 SQL
 
 docker build -t dataops-sentinel:0.4.0 .
 kind load docker-image --name sentinel-ci dataops-sentinel:0.4.0
+kubectl -n "$namespace" create secret generic staging-migration \
+  --from-literal="SENTINEL_DATABASE_URL=postgresql://sentinel_migrator:$db_migrate@sentinel-db:5432/sentinel"
+cat <<'YAML' | kubectl -n "$namespace" apply -f -
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sentinel-migration
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: migrate
+          image: dataops-sentinel:0.4.0
+          imagePullPolicy: Never
+          command: ["python", "-m", "sentinel.migrate"]
+          envFrom:
+            - secretRef:
+                name: staging-migration
+YAML
+if ! kubectl -n "$namespace" wait --for=condition=complete job/sentinel-migration --timeout=90s; then
+  kubectl -n "$namespace" logs job/sentinel-migration
+  exit 1
+fi
+kubectl -n "$namespace" delete secret staging-migration
+"${pg[@]}" psql -U postgres -d sentinel -v ON_ERROR_STOP=1 <<'SQL'
+GRANT DELETE ON ai_request_budget TO sentinel_app;
+REVOKE UPDATE ON audit FROM sentinel_app;
+DO $$
+BEGIN
+    IF has_schema_privilege('sentinel_app','public','CREATE')
+       OR pg_has_role('sentinel_app','sentinel_migrator','MEMBER')
+       OR (SELECT tableowner FROM pg_tables WHERE schemaname='public' AND tablename='incidents') <> 'sentinel_migrator'
+    THEN
+        RAISE EXCEPTION 'Runtime and migration privileges are not separated';
+    END IF;
+END $$;
+SQL
+echo "Verified runtime database identity cannot create schema objects or assume migration identity"
 kubectl -n "$namespace" apply -k deploy/k8s
 kubectl -n "$namespace" rollout status deployment/dataops-sentinel --timeout=180s
 label=app.kubernetes.io/name=dataops-sentinel
@@ -49,7 +100,7 @@ for pod in "${replaced[@]}"; do
   probe "$pod" read "$incident"
 done
 
-"${pg[@]}" createdb -U postgres -O sentinel_app sentinel_restore
+"${pg[@]}" createdb -U postgres -O sentinel_migrator sentinel_restore
 "${pg[@]}" pg_dump -U postgres -Fc sentinel |
   "${pg[@]}" pg_restore -U postgres -d sentinel_restore --exit-on-error
 rows="$("${pg[@]}" psql -XAt -U postgres -d sentinel_restore -v ON_ERROR_STOP=1 \
@@ -83,6 +134,7 @@ test "$rows" -ge 2
   grep -q 'Forwarding from 127.0.0.1' "$work_dir/db.log"
   export SENTINEL_DATABASE_URL="postgresql://sentinel_app:$db_app@127.0.0.1:15432/sentinel_restore"
   export SENTINEL_ACCOUNTS="$accounts"
+  export SENTINEL_MIGRATE_ON_STARTUP=0
   export SENTINEL_DEMO=0 SENTINEL_VERIFY_POLL_SECONDS=0 SENTINEL_SLACK_WEBHOOKS=""
   export SENTINEL_PROBE_URL=http://127.0.0.1:13104
   python -m uvicorn sentinel.app:app --host 127.0.0.1 --port 13104 >"$work_dir/api.log" 2>&1 &

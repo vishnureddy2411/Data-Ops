@@ -286,6 +286,18 @@ class Workflow(IncidentFixture):
                     db.execute("INSERT INTO incidents VALUES (?,?,?,?,?,?,0)",
                                ("other", 100, "wrong-tenant", "investigating", "now", "now"))
 
+    def test_request_log_uses_route_template_and_redacts_query(self):
+        import json
+
+        with self.assertLogs("uvicorn.error.sentinel.requests", level="INFO") as captured:
+            response = self.client.get(self.incident + "?secret=should-never-be-logged")
+        self.assertEqual(response.status_code, 200)
+        event = json.loads(captured.records[-1].getMessage())
+        self.assertEqual(event["request_id"], response.headers["x-request-id"])
+        self.assertEqual(event["route"], "/api/incidents/{incident}")
+        self.assertEqual(event["status"], 200)
+        self.assertNotIn("should-never-be-logged", captured.records[-1].getMessage())
+
     def test_http_security_headers_and_streamed_body_limit(self):
         home = self.client.get("/")
         self.assertIn("frame-ancestors 'none'", home.headers["content-security-policy"])

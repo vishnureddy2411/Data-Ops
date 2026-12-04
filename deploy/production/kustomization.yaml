@@ -7,3 +7,13 @@ images:
   - name: dataops-sentinel
     newName: registry.example.invalid/dataops/sentinel
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+patches:
+  - target:
+      kind: Deployment
+      name: dataops-sentinel
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: SENTINEL_MIGRATE_ON_STARTUP
+          value: "0"

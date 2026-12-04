@@ -19,7 +19,7 @@ from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstra
 from .ai_budget import reserve
 from .browser_oidc import MAX_SESSION_TOKEN, SESSION_COOKIE, browser_config, router as browser_auth, same_origin
 from .embeddings import configuration as embedding_config, embed
-from .http_security import HTTPSecurity
+from .http_security import HTTPSecurity, RequestLog
 from .kubernetes import target_for
 from .notifications import configured_webhooks, queue as queue_notification, worker as notification_worker
 from .oidc import verified_account
@@ -42,7 +42,8 @@ def now():
 async def lifespan(_app):
     browser_config()
     with database(system=True) as db:
-        db.migrate()
+        if not db.postgres or os.getenv("SENTINEL_MIGRATE_ON_STARTUP", "1") == "1":
+            db.migrate()
         if not db.postgres:
             db.lock("")
         completed = db.execute(
@@ -76,6 +77,7 @@ async def lifespan(_app):
 
 app = FastAPI(title="DataOps Sentinel", version="0.4.0", lifespan=lifespan)
 app.add_middleware(HTTPSecurity)
+app.add_middleware(RequestLog)
 app.include_router(browser_auth)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
