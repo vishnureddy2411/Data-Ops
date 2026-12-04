@@ -20,6 +20,8 @@ The prebuilt CI image targets Linux amd64. On Arm, build from the checkout with 
 
 Repository maintainers can rerun the complete disposable staging suite from **Actions → CI → Run workflow** on `main`. It tests Kafka, PostgreSQL, Kubernetes pod replacement and image rollback, and Flink monitoring and savepoint restart. The GitHub runners finish and tear down after the run.
 
+The public CI workflow runs a disposable staging pilot using an adaptation of Apache Flink’s open-source payment walkthrough. It checks that Sentinel detects Kafka lag and tracks recovery while Flink produces the expected payment totals. [Run the staging pilot](docs/operator-runbook.md#zero-cost-disposable-staging-pilot)
+
 For beta feedback, open a [GitHub issue](https://github.com/vishnureddy2411/Data-Ops/issues/new) with the version, operating system, steps to reproduce, expected result, and what happened. Use synthetic or redacted examples. The [architecture and implementation status](docs/architecture.md) records remaining pilot and production work.
 
 ## Run locally

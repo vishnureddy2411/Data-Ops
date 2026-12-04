@@ -1,17 +1,20 @@
-"""Run the synthetic Kafka-to-Flink pilot against deployed Sentinel."""
+"""Run the Flink Playgrounds payment-stream adaptation against deployed Sentinel."""
 
 import argparse
+import json
 import os
 import subprocess
 import time
 from datetime import UTC, datetime
+from decimal import Decimal
 from urllib.error import URLError
 
-from confluent_kafka import KafkaException, Producer, TopicPartition
-from confluent_kafka.admin import AdminClient, NewTopic, OffsetSpec
+from confluent_kafka import Consumer, KafkaException, OFFSET_BEGINNING, Producer, TopicPartition
+from confluent_kafka.admin import AdminClient, NewTopic
 
 from sentinel.collector import Flink, Kafka, request_json
 
+PROVINCES = ("Beijing", "Shanghai", "Hangzhou", "Shenzhen", "Jiangxi", "Chongqing", "Xizang")
 PIPELINE = "sentinel-staging-pilot"
 TOPIC = "sentinel-pilot-input"
 OUTPUT = "sentinel-pilot-output"
@@ -43,9 +46,48 @@ def admin():
 def produce(start, count):
     producer = Producer({"bootstrap.servers": BROKER})
     for index in range(start, start + count):
-        producer.produce(TOPIC, value=f"synthetic-pilot-{index}".encode())
+        record = {
+            "createTime": "2026-01-01 00:00:00",
+            "orderId": index + 1,
+            "payAmount": index + 1.25,
+            "payPlatform": index % 2,
+            "provinceId": index % len(PROVINCES),
+        }
+        producer.produce(TOPIC, value=json.dumps(record).encode())
     if producer.flush(15):
         raise RuntimeError("Pilot records did not reach Kafka")
+
+
+def expect_payment_totals(count):
+    expected = dict.fromkeys(PROVINCES, Decimal(0))
+    for index in range(count):
+        expected[PROVINCES[index % len(PROVINCES)]] += Decimal(index) + Decimal("1.25")
+
+    totals = {}
+    consumer = Consumer({
+        "bootstrap.servers": BROKER,
+        "group.id": "sentinel-pilot-output-check",
+        "enable.auto.commit": False,
+    })
+    try:
+        consumer.assign([TopicPartition(OUTPUT, 0, OFFSET_BEGINNING)])
+
+        def totals_match():
+            for message in consumer.consume(num_messages=100, timeout=2):
+                if message.error():
+                    raise KafkaException(message.error())
+                key = json.loads(message.key())
+                value = json.loads(message.value(), parse_float=Decimal)
+                assert value["province"] == key["province"], value
+                totals[key["province"]] = value["pay_amount"]
+            return totals == expected
+
+        try:
+            wait_until(f"payment totals for {count} input records", totals_match)
+        except RuntimeError as error:
+            raise AssertionError(f"Expected totals {expected}, observed {totals}") from error
+    finally:
+        consumer.close()
 
 
 def prepare():
@@ -79,17 +121,12 @@ def observe():
                   topic=TOPIC, pipeline=PIPELINE, resource=f"kafka/{TOPIC}", threshold=0)
     flink = Flink(kind="flink", url=FLINK, job_id=job,
                   pipeline=PIPELINE, resource=f"flink/{PIPELINE}")
-    partition = TopicPartition(OUTPUT, 0)
-    client = admin()
-
-    def output_offset():
-        return client.list_offsets({partition: OffsetSpec.latest()}, request_timeout=5)[partition].result(6).offset
 
     def lag_reading():
         reading, = kafka.poll(datetime.now(UTC))
         return reading
 
-    wait_until("16 outputs produced by Flink", lambda: output_offset() >= 16)
+    expect_payment_totals(16)
     wait_until("Flink to commit the initial Kafka offsets", lambda: lag_reading()["value"] == 0)
 
     def flink_signals():
@@ -114,7 +151,7 @@ def observe():
     assert incident, "Sentinel did not open an incident for the lag breach"
     for observation in baseline:
         request_json(SENTINEL + "/api/evidence", write_token, observation)
-    wait_until("the complete stream to reach the Kafka output topic", lambda: output_offset() >= 80)
+    expect_payment_totals(80)
     wait_until("live Kafka lag to recover", lambda: lag_reading()["value"] == 0)
     request_json(SENTINEL + "/api/evidence", write_token, lag_reading())
     detail = request_json(SENTINEL + f"/api/incidents/{incident}", read_token)
@@ -122,7 +159,7 @@ def observe():
     assert f"kafka/{OUTPUT}" in detail["impact"], detail
     assert {item["source"] for item in detail["evidence"]} >= {"kafka", "flink"}, detail
     assert any(item["signal"] == "consumer_lag" and item["value"] == 0 for item in detail["evidence"]), detail
-    print(f"Staging pilot passed. Kafka → Flink → Kafka delivered 80 records, "
+    print(f"Staging pilot passed. Flink verified payment totals for all 80 input records, "
           f"Sentinel recorded {breach['value']:.0f} lag and downstream impact, and lag returned to zero.")
 
 
