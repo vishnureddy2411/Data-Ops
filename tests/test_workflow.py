@@ -148,6 +148,17 @@ class Workflow(IncidentFixture):
         self.assertEqual(detail["status"], "investigating")
         self.assertEqual(detail["audit"][-1]["event"], "Generated advisory diagnosis")
 
+    def test_rate_limit_resets_and_covers_operator_routes(self):
+        with patch.dict(os.environ, {"SENTINEL_ACTION_PER_MINUTE": "1"}), \
+                patch("sentinel.rate_limit.time") as clock:
+            clock.time.return_value = 120
+            self.post("plan", "awaiting_approval")
+            denied = self.client.post(self.incident + "/approve")
+            self.assertEqual(denied.status_code, 429)
+            self.assertEqual(denied.headers["Retry-After"], "60")
+            clock.time.return_value = 180
+            self.post("approve", "approved")
+
     def test_ai_budget_reserves_before_provider_call(self):
         with patch.dict(os.environ, {"SENTINEL_REASONING_KEY": "test", "SENTINEL_REASONING_MODEL": "test",
                                      "SENTINEL_AI_CALLS_GLOBAL_DAY": "2", "SENTINEL_AI_CALLS_PER_ACTOR_DAY": "1"}), \
@@ -285,6 +296,18 @@ class Workflow(IncidentFixture):
                 with database("sandbox") as db:
                     db.execute("INSERT INTO incidents VALUES (?,?,?,?,?,?,0)",
                                ("other", 100, "wrong-tenant", "investigating", "now", "now"))
+
+    def test_request_log_uses_route_template_and_redacts_query(self):
+        import json
+
+        with self.assertLogs("uvicorn.error.sentinel.requests", level="INFO") as captured:
+            response = self.client.get(self.incident + "?secret=should-never-be-logged")
+        self.assertEqual(response.status_code, 200)
+        event = json.loads(captured.records[-1].getMessage())
+        self.assertEqual(event["request_id"], response.headers["x-request-id"])
+        self.assertEqual(event["route"], "/api/incidents/{incident}")
+        self.assertEqual(event["status"], 200)
+        self.assertNotIn("should-never-be-logged", captured.records[-1].getMessage())
 
     def test_http_security_headers_and_streamed_body_limit(self):
         home = self.client.get("/")

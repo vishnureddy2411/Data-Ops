@@ -1,5 +1,11 @@
 """Limit API request bodies and set browser isolation headers."""
 
+import json
+import logging
+import time
+from datetime import UTC, datetime
+from uuid import uuid4
+
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
@@ -9,6 +15,44 @@ UI_POLICY = (
     "connect-src 'self'; img-src 'self'; base-uri 'none'; "
     "form-action 'self'; frame-ancestors 'none'"
 )
+
+
+REQUEST_LOG = logging.getLogger("uvicorn.error.sentinel.requests")
+
+
+class RequestLog:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request_id = uuid4().hex
+        started = time.monotonic()
+        status = 500
+
+        async def tagged_send(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                MutableHeaders(scope=message)["x-request-id"] = request_id
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tagged_send)
+        finally:
+            level = logging.ERROR if status >= 500 else logging.INFO
+            route = getattr(scope.get("route"), "path", None)
+            REQUEST_LOG.log(level, json.dumps({
+                "timestamp": datetime.now(UTC).isoformat(),
+                "level": logging.getLevelName(level),
+                "event": "http_request",
+                "request_id": request_id,
+                "route": route,
+                "status": status,
+                "duration_ms": round((time.monotonic() - started) * 1000, 1),
+            }))
 
 
 class HTTPSecurity:

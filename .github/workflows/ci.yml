@@ -109,6 +109,21 @@ jobs:
           gzip -t dataops-sentinel-0.4.0.tar.gz
           docker load -i dataops-sentinel-0.4.0.tar.gz
           docker run --rm --entrypoint python dataops-sentinel:0.4.0 -c 'from sentinel.app import app; assert app.version == "0.4.0"'
+      - name: Scan the exact release container for known vulnerabilities
+        run: |
+          scan_dir="$(mktemp -d)"
+          archive="$scan_dir/trivy.tar.gz"
+          curl -fsSL --retry 3 https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o "$archive"
+          printf '%s  %s\n' c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$scan_dir" trivy
+          "$scan_dir/trivy" image --image-src docker --scanners vuln --format json \
+            --output sentinel-image-vulnerabilities.json --timeout 8m dataops-sentinel:0.4.0
+          jq '[.Results[]? | .Vulnerabilities[]?] | group_by(.Severity) | map({severity: .[0].Severity, findings: length, with_published_fix: map(select((.FixedVersion // "") != "")) | length})' sentinel-image-vulnerabilities.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sentinel-image-vulnerabilities
+          path: sentinel-image-vulnerabilities.json
+          if-no-files-found: error
       - name: Exercise the downloaded beta image
         run: |
           docker run --rm -d --name sentinel-beta-test -p 127.0.0.1:3000:3000 -e SENTINEL_DEMO=1 dataops-sentinel:0.4.0
