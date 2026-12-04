@@ -13,7 +13,7 @@ ACCOUNTS = {account["actor"]: token for token, account in json.loads(os.environ[
 def request(path, actor="operator", method="GET", payload=None, expected=200):
     headers = {"Authorization": f"Bearer {ACCOUNTS[actor]}", "Content-Type": "application/json"}
     data = json.dumps(payload).encode() if payload is not None else None
-    http_request = Request("http://127.0.0.1:3000" + path, data=data, method=method, headers=headers)
+    http_request = Request(os.getenv("SENTINEL_PROBE_URL", "http://127.0.0.1:3000") + path, data=data, method=method, headers=headers)
     try:
         with urlopen(http_request, timeout=8) as response:
             assert response.status == expected, response.status

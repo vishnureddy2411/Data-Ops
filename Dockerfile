@@ -7,4 +7,4 @@ RUN mkdir /data && chown sentinel:sentinel /data
 USER sentinel
 ENV SENTINEL_DB=/data/sentinel.db
 EXPOSE 3000
-CMD ["uvicorn", "sentinel.app:app", "--host", "0.0.0.0", "--port", "3000"]
+CMD ["uvicorn", "sentinel.app:app", "--host", "0.0.0.0", "--port", "3000", "--no-access-log"]

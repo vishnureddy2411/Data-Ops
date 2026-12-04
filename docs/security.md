@@ -1,6 +1,7 @@
 # Security controls and verification
 
 - Bearer authentication sets the request tenant. PostgreSQL applies forced row-level security to tenant tables when the application uses its restricted database role. Tenant isolation, operator permissions, and denial of unscoped PostgreSQL access are exercised in CI.
+- Browser SSO uses a fixed provider, an authorization-code exchange with PKCE, and an HTTPS-only session cookie. Cookie-authenticated mutations require the configured browser origin.
 - Live approval, rejection, and execution require the action cycle returned by incident details. The dashboard includes it automatically. A stale request cannot approve a replacement plan. The Kubernetes deployment defaults to a separate approver for live actions. Recovery uses the stricter of the prior and current thresholds for a monitored resource.
 - The dashboard restricts scripts and network requests to its own origin and blocks framing. API responses disable caching. API write bodies are limited to 256 KiB. The UI clears its token input after sign-in.
 - CI scans resolved Python dependencies for published advisories and scans Git history for credentials. Workflow actions use reviewed commit SHAs, and the Flink test packages are checked against pinned SHA-256 digests.

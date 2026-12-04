@@ -28,3 +28,6 @@ printf '%s  %s\n' b860724fd97d7da0901bfc3859680442f4c1aa2b35ab944407558b393a1cf9
 kubectl --namespace=sentinel-ha port-forward service/dataops-sentinel 31104:3000 >"$work_dir/port-forward.log" 2>&1 &
 forward_pid=$!
 python -X faulthandler -m scripts.staging_pipeline observe
+if [[ -n "${SENTINEL_BENCHMARK_TOKEN:-}" ]]; then
+  python -m scripts.benchmark --url http://127.0.0.1:31104 --pipelines 96 --workers 8 --max-p95-ms 3000
+fi
