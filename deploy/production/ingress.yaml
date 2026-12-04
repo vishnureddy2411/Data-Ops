@@ -1,0 +1,21 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dataops-sentinel
+spec:
+  ingressClassName: replace-with-approved-class
+  tls:
+    - hosts:
+        - sentinel.example.invalid
+      secretName: sentinel-ingress-tls
+  rules:
+    - host: sentinel.example.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: dataops-sentinel
+                port:
+                  name: http

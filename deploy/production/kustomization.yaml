@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../k8s
+  - ingress.yaml
+images:
+  - name: dataops-sentinel
+    newName: registry.example.invalid/dataops/sentinel
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
