@@ -32,7 +32,8 @@ def realm(secret, passwords):
         "groups": [{"name": name} for name in ROLES[:2]],
         "users": [
             {
-                "username": name, "enabled": True,
+                "username": name, "enabled": True, "firstName": "Staging", "lastName": name,
+                "email": f"{name}@example.invalid", "emailVerified": True,
                 "groups": [f"/{name}"] if name != "unmapped" else [],
                 "credentials": [{"type": "password", "value": passwords[name], "temporary": False}],
             } for name in ROLES
