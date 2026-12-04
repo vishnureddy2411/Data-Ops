@@ -5,6 +5,7 @@
 Use the development stack to rehearse the incident workflow. For shared staging, use the container archive from a successful `main` workflow run, or build the image with the repository Dockerfile. Verify the archive with `sha256sum -c dataops-sentinel-0.4.0.tar.gz.sha256` and load it with `docker load -i dataops-sentinel-0.4.0.tar.gz`. Push the validated image to your approved registry. In a Kustomize overlay, replace the base image with that registry image and its digest. Create the `dataops-sentinel-runtime` Secret through the environment's secret manager. It must supply a PostgreSQL DSN with certificate verification and the chosen OIDC or bearer account settings. Use a dedicated application owner role without superuser or `BYPASSRLS` so PostgreSQL applies its tenant policies. The Deployment uses two replicas and the Service is internal. Add the environment's authenticated HTTPS ingress separately.
 
 Run the preflight with your approved staging identity before applying the overlay.
+A platform owner can use the [namespace-scoped RBAC example](../deploy/examples/pilot-access.yaml) to set up the deployment identity.
 
 ```sh
 bash scripts/pilot-preflight.sh <kube-context> <staging-namespace> <overlay-directory>
