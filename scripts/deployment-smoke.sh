@@ -8,9 +8,10 @@ operator="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 viewer="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 other="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 db_app="$(python -c 'import secrets; print(secrets.token_hex(24))')"
-for value in "$secret" "$operator" "$viewer" "$other" "$db_app"; do echo "::add-mask::$value"; done
+collector="$(python -c 'import secrets; print(secrets.token_hex(24))')"
+for value in "$secret" "$operator" "$viewer" "$other" "$db_app" "$collector"; do echo "::add-mask::$value"; done
 kubectl -n "$namespace" create secret generic sentinel-db --from-literal=POSTGRES_PASSWORD="$secret"
-accounts="$(printf '{"%s":{"tenant":"smoke","actor":"operator","role":"operator"},"%s":{"tenant":"smoke","actor":"viewer","role":"viewer"},"%s":{"tenant":"other","actor":"other","role":"viewer"}}' "$operator" "$viewer" "$other")"
+accounts="$(printf '{"%s":{"tenant":"smoke","actor":"operator","role":"operator"},"%s":{"tenant":"smoke","actor":"viewer","role":"viewer"},"%s":{"tenant":"other","actor":"other","role":"viewer"},"%s":{"tenant":"smoke","actor":"collector","role":"collector"}}' "$operator" "$viewer" "$other" "$collector")"
 kubectl -n "$namespace" create secret generic dataops-sentinel-runtime \
   --from-literal="SENTINEL_DATABASE_URL=postgresql://sentinel_app:$db_app@sentinel-db:5432/sentinel" \
   --from-literal="SENTINEL_ACCOUNTS=$accounts"
@@ -67,3 +68,5 @@ SQL
 )"
 [[ "$(printf '%s\n' "$visibility" | sed -n '/^[0-9][0-9]*$/p')" == $'0\n1\n0' ]]
 echo "Verified two replicas, tenant boundaries, pod replacement, and PostgreSQL restore"
+
+SENTINEL_PILOT_COLLECTOR="$collector" SENTINEL_PILOT_VIEWER="$viewer" bash scripts/staging-pipeline.sh

@@ -34,3 +34,9 @@ Use the PostgreSQL provider's snapshot and point-in-time recovery tools. For a p
 ## Pilot release checks
 
 Verify live collector results and rollback behavior against the staging cluster and the exact integrations the pilot will use. Rehearse loss of an API replica and a database restore. Start in shadow mode and compare detection and limited diagnosis to the team's incident records. Obtain sign-off from the pilot operator before allowing production rollback credentials.
+
+### Zero-cost disposable staging pilot
+
+On the public GitHub repository, run **Actions → CI → Run workflow** on `main`. The `kubernetes-smoke` job creates Kubernetes context `kind-sentinel-ci` and starts Sentinel and PostgreSQL in namespace `sentinel-ha`. It connects to the isolated sample pipeline `sentinel-staging-pilot`, which streams synthetic records from `sentinel-pilot-input` through Flink to `sentinel-pilot-output`.
+
+The pilot confirms an initial checkpoint and Kafka output, temporarily pauses the test TaskManager, and sends the resulting Kafka lag and Flink evidence to Sentinel. It checks that a tenant viewer can see the incident and downstream topic, then resumes the TaskManager and confirms the backlog clears. The pilot observes recovery telemetry while the incident remains in investigation. Approved rollback and savepoint restart are exercised by separate CI tests. The runner creates test credentials and tears down the staging resources when it exits.

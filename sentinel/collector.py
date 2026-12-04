@@ -121,19 +121,25 @@ class Kafka(Monitor):
     client_config_env: str | None = None
 
     def poll(self, observed):
-        from confluent_kafka import ConsumerGroupTopicPartitions, KafkaException, TopicPartition
+        from confluent_kafka import Consumer, KafkaException, TopicPartition
         from confluent_kafka.admin import AdminClient, OffsetSpec
 
         options = json.loads(os.environ[self.client_config_env]) if self.client_config_env else {}
-        client = AdminClient({**options, "bootstrap.servers": self.bootstrap_servers})
+        connection = {**options, "bootstrap.servers": self.bootstrap_servers}
+        client = AdminClient(connection)
         try:
             metadata = client.list_topics(timeout=10)
             topic = metadata.topics.get(self.topic)
             if not topic or topic.error or not topic.partitions:
                 raise ValueError("Kafka topic metadata is unavailable")
-            group = ConsumerGroupTopicPartitions(self.group)
-            committed = client.list_consumer_group_offsets([group], request_timeout=10)[self.group].result(11)
-            offsets = {item.partition: item.offset for item in committed.topic_partitions
+            partitions = [TopicPartition(self.topic, index) for index in topic.partitions]
+            # OffsetFetch works without joining the group or consuming records.
+            consumer = Consumer({**connection, "group.id": self.group, "enable.auto.commit": False})
+            try:
+                committed = consumer.committed(partitions, timeout=10)
+            finally:
+                consumer.close()
+            offsets = {item.partition: item.offset for item in committed
                        if item.topic == self.topic and not item.error and item.offset >= 0}
             if set(offsets) != set(topic.partitions):
                 raise ValueError("Kafka group has no committed offset for one or more partitions")
