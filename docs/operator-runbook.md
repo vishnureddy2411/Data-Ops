@@ -29,7 +29,7 @@ Each API process uses a pool of up to eight PostgreSQL connections by default an
 
 Configure the existing `SENTINEL_OIDC` issuer, API audience, JWKS URL, and group mappings. For dashboard sign-in, add `SENTINEL_BROWSER_OIDC` to the runtime Secret. Its JSON fields are `origin` (the public HTTPS origin), `authorization_url`, `token_url`, `client_id`, `client_secret`, and optional `scope` (defaults to `openid`). Use a confidential authorization-code client with PKCE S256 and `client_secret_post`. Register the exact redirect URI `<origin>/api/auth/callback`. Configure the provider to issue a signed JWT access token with the configured Sentinel API audience and mapped groups. Some providers require additional scopes or an audience mapper.
 
-Only viewer and operator roles may sign in to the dashboard. The cookie is scoped to Sentinel's HTTPS host and expires within an hour or at token expiry, whichever comes first. Sign-out clears the local session. Configure ingress and identity-provider logs to omit query strings on the callback route. Verify viewer, operator, and unmapped roles with the target identity provider before rollout.
+The public CI workflow rehearses browser sign-in with an isolated Keycloak realm and a temporary HTTPS certificate. It checks viewer and operator mappings, rejection of an unmapped account, and local sign-out. Only viewer and operator roles may sign in to the dashboard. The cookie is scoped to Sentinel's HTTPS host and expires within an hour or at token expiry, whichever comes first. Sign-out clears the local session. Configure ingress and identity-provider logs to omit query strings on the callback route. Verify viewer, operator, and unmapped roles with the target identity provider before rollout.
 
 ## Onboard a pipeline
 
