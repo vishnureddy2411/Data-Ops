@@ -16,6 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, field_validator
 
+from .ai_budget import reserve
 from .browser_oidc import MAX_SESSION_TOKEN, SESSION_COOKIE, browser_config, router as browser_auth, same_origin
 from .embeddings import configuration as embedding_config, embed
 from .http_security import HTTPSecurity
@@ -280,10 +281,11 @@ def memory(account: Identity, q: Annotated[str, Query(max_length=200)] = "",
         return [dict(row) for row in matches]
 
 
-def memory_embedding(texts):
+def memory_embedding(texts, account):
     key, model = embedding_config()
     if not key or not model:
         raise HTTPException(503, "Semantic memory is disabled")
+    reserve(account)
     try:
         return embed(texts, key, model)
     except (URLError, TimeoutError, ValueError, KeyError, TypeError):
@@ -312,7 +314,7 @@ def index_memory(account: Identity):
         degraded = sorted({row["signal"] + " " + row["resource"] for row in json.loads(record["evidence"])
                            if row["signal"] in HEALTH_SIGNALS and row["value"] > row["threshold"]})
         texts.append(" ".join([record["pipeline"], record["diagnosis"], record["action"], *degraded])[:3000])
-    vectors = memory_embedding(texts)
+    vectors = memory_embedding(texts, account)
     with database(tenant) as db:
         db.lock(tenant)
         db.executemany("INSERT INTO memory_vectors VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
@@ -337,7 +339,7 @@ def semantic_memory(account: Identity, q: Annotated[str, Query(min_length=1, max
         ).fetchall()
     if not records:
         return []
-    query, = memory_embedding([q])
+    query, = memory_embedding([q], account)
     ranked = []
     for row in records:
         entry = dict(row)
@@ -472,6 +474,7 @@ def generate_analysis(incident: int, account: Identity):
     with database(tenant) as db:
         get_incident(db, tenant, incident)
         evidence = timeline(db, tenant, incident)
+    reserve(account)
     try:
         result = analyze(evidence, api_key, model)
     except (URLError, TimeoutError, ValueError, KeyError, TypeError, IndexError):

@@ -7,7 +7,8 @@ const node = (tag, value, className) => {
 };
 const label = (value) => value.replaceAll("_", " ");
 const time = (value) => new Date(value).toLocaleString();
-let token = sessionStorage.getItem("sentinel-token");
+sessionStorage.removeItem("sentinel-token");
+let token;
 let user;
 let demoEnabled;
 let reasoningEnabled;
@@ -39,7 +40,6 @@ async function run(operation, button) {
 
 async function connect() {
   user = await api("/api/session");
-  if (token) sessionStorage.setItem("sentinel-token", token);
   byId("token").value = "";
   byId("login").hidden = true;
   byId("workspace").hidden = false;
@@ -224,14 +224,13 @@ byId("login-form").onsubmit = (event) => {
   token = byId("token").value;
   run(connect, event.submitter);
 };
-byId("sso").querySelector("a").onclick = () => sessionStorage.removeItem("sentinel-token");
 byId("refresh").onclick = (event) => run(refresh, event.currentTarget);
 byId("signout").onclick = (event) => run(async () => {
   if (ssoEnabled) {
     const response = await fetch("/api/auth/logout", { method: "POST" });
     if (!response.ok) throw new Error("Sign-out failed");
   }
-  sessionStorage.removeItem("sentinel-token");
+  token = undefined;
   location.assign("/");
 }, event.currentTarget);
 byId("demo").onclick = (event) => run(async () => {

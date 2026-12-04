@@ -9,3 +9,9 @@
 Production verification still requires access to the target. Check HTTPS and ingress request limits, database certificate verification, identity-provider claims and role mapping, registry and Kubernetes access, collector credential rotation, and backup access. Run tests against the deployed service with separate tenant identities. Scanners cover known signatures and advisories. Review application and configuration changes as part of the release.
 
 Report suspected security issues privately to the repository owner. Keep credentials and customer evidence out of public GitHub issues.
+
+## AI request budgets
+
+Reasoning and embedding requests share a PostgreSQL-backed UTC-day budget across API replicas. The defaults are 10 provider calls per authenticated actor and 100 across the installation. Configure `SENTINEL_AI_CALLS_PER_ACTOR_DAY` and `SENTINEL_AI_CALLS_GLOBAL_DAY` as nonnegative integers. A zero global limit blocks provider calls. Failed calls consume their reservation because the provider may already have processed the request. Limits reset at midnight UTC. Exhausted requests receive HTTP 429 and a Retry-After header. These limits count calls. Configure any monetary cap and spending alerts at the provider.
+
+The CI security job publishes a CycloneDX SBOM for the audited Python requirements. The deployed image's OS packages need a separate image scan.
