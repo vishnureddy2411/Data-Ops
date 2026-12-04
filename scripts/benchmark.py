@@ -21,8 +21,9 @@ from sentinel.app import app
 def replay(client, index, prefix):
     observed = datetime.now(UTC)
     pipeline = f"{prefix}-{index}"
+    scenario = index % 4
     expected = ("Recent deployment may have reduced throughput"
-                if index % 2 == 0 else "Pipeline processing is degraded")
+                if scenario == 0 else "Pipeline processing is degraded")
     timings = []
 
     def send(signal, source, value, threshold, timestamp):
@@ -37,10 +38,18 @@ def replay(client, index, prefix):
         response.raise_for_status()
         return response.json()["incident_id"]
 
-    if index % 2 == 0:
+    if scenario == 0:
         send("deployment", "git", 32, 0, observed - timedelta(seconds=40))
-    incident = send("consumer_lag", "kafka", 25000, 10000, observed)
-    correlated = send("backpressure", "flink", 0.91, 0.65, observed)
+    if scenario == 1:
+        send("deployment", "git", 32, 0, observed - timedelta(minutes=6))
+    if scenario == 3:
+        incident = send("checkpoint_failures", "flink", 4, 0, observed)
+        correlated = send("freshness_delay", "iceberg", 300, 60, observed)
+    else:
+        incident = send("consumer_lag", "kafka", 25000, 10000, observed)
+        correlated = send("backpressure", "flink", 0.91, 0.65, observed)
+    if scenario == 2:
+        send("deployment", "git", 32, 0, observed + timedelta(seconds=1))
     if not incident or incident != correlated:
         raise RuntimeError(f"Unexpected incident grouping for {pipeline}")
     result = client.get(f"/api/incidents/{incident}")

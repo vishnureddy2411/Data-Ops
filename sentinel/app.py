@@ -10,17 +10,18 @@ from typing import Annotated, Literal
 from urllib.error import URLError
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, field_validator
 
+from .browser_oidc import MAX_SESSION_TOKEN, SESSION_COOKIE, browser_config, router as browser_auth, same_origin
 from .embeddings import configuration as embedding_config, embed
 from .http_security import HTTPSecurity
 from .kubernetes import target_for
 from .notifications import configured_webhooks, queue as queue_notification, worker as notification_worker
-from .oidc import account_for, jwt
+from .oidc import verified_account
 from .reasoning import analyze
 from .storage import database
 
@@ -38,6 +39,7 @@ def now():
 
 @asynccontextmanager
 async def lifespan(_app):
+    browser_config()
     with database(system=True) as db:
         db.migrate()
         if not db.postgres:
@@ -73,10 +75,11 @@ async def lifespan(_app):
 
 app = FastAPI(title="DataOps Sentinel", version="0.4.0", lifespan=lifespan)
 app.add_middleware(HTTPSecurity)
+app.include_router(browser_auth)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
-def identity(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]):
+def identity(request: Request, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]):
     accounts = json.loads(os.getenv("SENTINEL_ACCOUNTS", "{}"))
     if os.getenv("SENTINEL_DEMO") == "1":
         accounts.setdefault("sentinel-demo-local", {
@@ -86,12 +89,17 @@ def identity(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends
         for token, account in accounts.items():
             if secrets.compare_digest(token.encode(), credentials.credentials.encode()):
                 return account
-        try:
-            account = account_for(credentials.credentials)
-        except (jwt.PyJWTError, URLError, TimeoutError, ValueError, KeyError, TypeError):
-            account = None
+        account = verified_account(credentials.credentials)
         if account:
             return account
+    if not request.headers.get("authorization") and (token := request.cookies.get(SESSION_COOKIE)):
+        settings = browser_config()
+        if settings and len(token) <= MAX_SESSION_TOKEN:
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and not same_origin(request, settings):
+                raise HTTPException(403, "Same-origin request required")
+            account = verified_account(token)
+            if account and account["role"] in {"viewer", "operator"}:
+                return account
     raise HTTPException(401, "Valid bearer token required", headers={"WWW-Authenticate": "Bearer"})
 
 
@@ -774,4 +782,5 @@ def demo(scenario: Literal["incident", "recovery"], account: Identity):
 @app.get("/api/config")
 def config():
     return {"demo": os.getenv("SENTINEL_DEMO") == "1",
+            "sso": browser_config() is not None,
             "reasoning": bool(os.getenv("SENTINEL_REASONING_KEY") and os.getenv("SENTINEL_REASONING_MODEL"))}

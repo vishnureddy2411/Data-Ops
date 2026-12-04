@@ -11,6 +11,7 @@ let token = sessionStorage.getItem("sentinel-token");
 let user;
 let demoEnabled;
 let reasoningEnabled;
+let ssoEnabled;
 let selected;
 
 async function api(path, method = "GET") {
@@ -38,7 +39,7 @@ async function run(operation, button) {
 
 async function connect() {
   user = await api("/api/session");
-  sessionStorage.setItem("sentinel-token", token);
+  if (token) sessionStorage.setItem("sentinel-token", token);
   byId("token").value = "";
   byId("login").hidden = true;
   byId("workspace").hidden = false;
@@ -223,11 +224,16 @@ byId("login-form").onsubmit = (event) => {
   token = byId("token").value;
   run(connect, event.submitter);
 };
+byId("sso").querySelector("a").onclick = () => sessionStorage.removeItem("sentinel-token");
 byId("refresh").onclick = (event) => run(refresh, event.currentTarget);
-byId("signout").onclick = () => {
+byId("signout").onclick = (event) => run(async () => {
+  if (ssoEnabled) {
+    const response = await fetch("/api/auth/logout", { method: "POST" });
+    if (!response.ok) throw new Error("Sign-out failed");
+  }
   sessionStorage.removeItem("sentinel-token");
-  location.reload();
-};
+  location.assign("/");
+}, event.currentTarget);
 byId("demo").onclick = (event) => run(async () => {
   selected = (await api("/api/demo/incident", "POST")).incident_id;
   await refresh();
@@ -237,6 +243,13 @@ run(async () => {
   const config = await api("/api/config");
   demoEnabled = config.demo;
   reasoningEnabled = config.reasoning;
+  ssoEnabled = config.sso;
+  byId("sso").hidden = !ssoEnabled;
+  if (new URLSearchParams(location.search).get("signin") === "failed") {
+    history.replaceState(null, "", "/");
+    byId("login").hidden = false;
+    throw new Error("Sign-in failed. Try again or contact your identity provider administrator.");
+  }
   if (!token && demoEnabled) token = "sentinel-demo-local";
   if (token) {
     try { await connect(); }
@@ -244,5 +257,8 @@ run(async () => {
       byId("login").hidden = false;
       throw error;
     }
+  } else if (ssoEnabled) {
+    try { await connect(); }
+    catch { byId("login").hidden = false; }
   } else byId("login").hidden = false;
 });

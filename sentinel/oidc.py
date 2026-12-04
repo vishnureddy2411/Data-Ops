@@ -3,6 +3,7 @@
 import os
 from functools import lru_cache
 from typing import Literal
+from urllib.error import URLError
 
 import jwt
 from pydantic import AnyHttpUrl, BaseModel, model_validator
@@ -69,3 +70,10 @@ def account_for(token):
         return None
     tenant, role = next(iter(memberships))
     return {"tenant": tenant, "actor": f"oidc:{claims['sub']}", "role": role}
+
+
+def verified_account(token):
+    try:
+        return account_for(token)
+    except (jwt.PyJWTError, URLError, TimeoutError, ValueError, KeyError, TypeError):
+        return None
