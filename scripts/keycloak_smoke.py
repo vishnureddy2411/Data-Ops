@@ -18,7 +18,7 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 KEYCLOAK = "quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3"
-ISSUER = "https://127.0.0.1:18443/realms/sentinel"
+ISSUER = "https://127.0.0.2:18443/realms/sentinel"
 ORIGIN = "https://127.0.0.1:18444"
 CLIENT = "sentinel-dashboard"
 ROLES = ("viewer", "operator", "unmapped")
@@ -117,7 +117,7 @@ def verify():
         fixture = directory / "sentinel-realm.json"
         subprocess.run([
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-            "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+            "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1,IP:127.0.0.2",
             "-keyout", str(key), "-out", str(cert),
         ], check=True, capture_output=True)
         fixture.write_text(json.dumps(realm(secret, passwords)))
@@ -130,14 +130,14 @@ def verify():
             try:
                 subprocess.run([
                     "docker", "run", "--rm", "-d", "--name", name,
-                    "-p", "127.0.0.1:18443:8443",
+                    "-p", "127.0.0.2:18443:8443",
                     "-v", f"{cert}:/opt/keycloak/conf/test.crt:ro",
                     "-v", f"{key}:/opt/keycloak/conf/test.key:ro",
                     "-v", f"{fixture}:/opt/keycloak/data/import/sentinel-realm.json:ro",
                     KEYCLOAK, "start-dev", "--import-realm",
                     "--https-certificate-file=/opt/keycloak/conf/test.crt",
                     "--https-certificate-key-file=/opt/keycloak/conf/test.key",
-                    "--hostname=https://127.0.0.1:18443",
+                    "--hostname=https://127.0.0.2:18443",
                 ], check=True)
                 tls = ssl.create_default_context(cafile=str(cert))
                 discovery = wait_until_ready(ISSUER + "/.well-known/openid-configuration", tls, 120)
