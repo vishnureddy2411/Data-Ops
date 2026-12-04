@@ -5,6 +5,11 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+_active_pool = None
+
 ROOT = Path(__file__).parent
 TENANT_TABLES = (
     "incidents", "evidence", "lineage", "actions", "audit", "incident_analyses",
@@ -75,23 +80,61 @@ class Database:
 
 
 @contextmanager
+def server_pool():
+    """Use a bounded pool for the API lifespan. Standalone jobs connect directly."""
+    global _active_pool
+    url = os.getenv("SENTINEL_DATABASE_URL")
+    if not url:
+        yield
+        return
+    if _active_pool is not None:
+        raise RuntimeError("Database pool already started in this process")
+    maximum = int(os.getenv("SENTINEL_DB_POOL_SIZE", "8"))
+    wait = float(os.getenv("SENTINEL_DB_POOL_WAIT_SECONDS", "3"))
+    if not 1 <= maximum <= 64 or not 0 < wait <= 30:
+        raise ValueError("Invalid database pool size or wait time")
+    with ConnectionPool(
+        conninfo=url, min_size=1, max_size=maximum, max_waiting=maximum * 2,
+        timeout=wait, kwargs={"row_factory": dict_row, "connect_timeout": 5},
+        check=ConnectionPool.check_connection, open=False,
+    ) as pool:
+        pool.wait(timeout=15)
+        _active_pool = (url, pool)
+        try:
+            yield
+        finally:
+            _active_pool = None
+
+
+@contextmanager
+def postgres_connection(url):
+    import psycopg
+
+    existing = _active_pool
+    if existing and existing[0] == url:
+        with existing[1].connection() as connection:
+            yield connection
+    else:
+        with psycopg.connect(url, row_factory=dict_row, connect_timeout=10) as connection:
+            yield connection
+
+
+@contextmanager
 def database(tenant=None, *, system=False):
     url = os.getenv("SENTINEL_DATABASE_URL")
     if url:
-        import psycopg
-        from psycopg.rows import dict_row
+        with postgres_connection(url) as connection:
+            connection.execute("SELECT set_config('sentinel.tenant', %s, true), "
+                               "set_config('sentinel.system', %s, true)",
+                               (tenant or "", "on" if system else "off"))
+            yield Database(connection, True)
+        return
 
-        connection = psycopg.connect(url, row_factory=dict_row, connect_timeout=10)
-    else:
-        connection = sqlite3.connect(os.getenv("SENTINEL_DB", "sentinel.db"), timeout=10)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
+    connection = sqlite3.connect(os.getenv("SENTINEL_DB", "sentinel.db"), timeout=10)
+    connection.row_factory = sqlite3.Row
     try:
+        connection.execute("PRAGMA foreign_keys = ON")
         with connection:
-            if url:
-                connection.execute("SELECT set_config('sentinel.tenant', %s, true), "
-                                   "set_config('sentinel.system', %s, true)",
-                                   (tenant or "", "on" if system else "off"))
-            yield Database(connection, bool(url))
+            yield Database(connection, False)
     finally:
         connection.close()

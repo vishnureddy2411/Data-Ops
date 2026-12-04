@@ -21,6 +21,10 @@ The production overlay disables startup DDL. Use a migration identity that owns 
 
 From the tested release image, set `SENTINEL_DATABASE_URL` to the migration identity's DSN for a short-lived release job and run `python -m sentinel.migrate`. Use the runtime DSN only for the API Deployment. Run the migration and verify grants before deploying. Staging CI rehearses this separation and tests restored data using the runtime role.
 
+## Size the PostgreSQL connection pool
+
+Each API process uses a pool of up to eight PostgreSQL connections by default and waits up to three seconds for a checkout. Set `SENTINEL_DB_POOL_SIZE` and `SENTINEL_DB_POOL_WAIT_SECONDS` to tune these bounds. Budget for every API replica and process, rolling updates, migration jobs, backups, and administrative connections. A saturated API returns HTTP 503 and Retry-After. Staging tests exhaust a one-connection pool and verify that it can replace a terminated connection.
+
 ## Configure dashboard sign-in
 
 Configure the existing `SENTINEL_OIDC` issuer, API audience, JWKS URL, and group mappings. For dashboard sign-in, add `SENTINEL_BROWSER_OIDC` to the runtime Secret. Its JSON fields are `origin` (the public HTTPS origin), `authorization_url`, `token_url`, `client_id`, `client_secret`, and optional `scope` (defaults to `openid`). Use a confidential authorization-code client with PKCE S256 and `client_secret_post`. Register the exact redirect URI `<origin>/api/auth/callback`. Configure the provider to issue a signed JWT access token with the configured Sentinel API audience and mapped groups. Some providers require additional scopes or an audience mapper.

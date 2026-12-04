@@ -87,7 +87,7 @@ def main():
             })
             with TestClient(app, headers={"Authorization": "Bearer sentinel-demo-local"}) as client:
                 results, elapsed = run(client, args)
-                if len(client.get("/api/incidents").json()) != args.pipelines:
+                if client.get("/api/incidents/summary").json()["open"] != args.pipelines:
                     raise RuntimeError("The incident count does not match the synthetic pipeline count")
     accuracy = sum(correct for correct, _ in results) / len(results)
     latencies = sorted(duration for _, timings in results for duration in timings)

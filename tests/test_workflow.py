@@ -3,14 +3,14 @@ from concurrent.futures import ThreadPoolExecutor
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
 from sentinel.app import app
-from sentinel.storage import database
+from sentinel.storage import database, server_pool
 
 
 class IncidentFixture(TestCase):
@@ -147,6 +147,24 @@ class Workflow(IncidentFixture):
         self.assertEqual(detail["advisory"]["hypotheses"], result["hypotheses"])
         self.assertEqual(detail["status"], "investigating")
         self.assertEqual(detail["audit"][-1]["event"], "Generated advisory diagnosis")
+
+    def test_incident_queue_pages_without_changing_totals(self):
+        self.client.post("/api/evidence", json={
+            "source": "kafka", "signal": "consumer_lag", "resource": "kafka/another", "value": 2,
+            "threshold": 1, "event_id": "new-queue-item", "pipeline": "another-pipeline",
+            "timestamp": datetime.now(UTC).isoformat(),
+        }).raise_for_status()
+        first = self.client.get("/api/incidents?limit=1")
+        first.raise_for_status()
+        first_id = first.json()[0]["id"]
+        self.assertEqual(first.headers["x-next-before"], str(first_id))
+        second = self.client.get(f"/api/incidents?limit=1&before={first_id}")
+        self.assertEqual(len(second.json()), 1)
+        self.assertLess(second.json()[0]["id"], first_id)
+        self.assertNotIn("x-next-before", second.headers)
+        summary = self.client.get("/api/incidents/summary").json()
+        self.assertEqual(summary, {"open": 2, "awaiting_approval": 0, "resolved": 0})
+        self.assertEqual(self.client.get("/api/incidents?limit=201").status_code, 422)
 
     def test_rate_limit_resets_and_covers_operator_routes(self):
         with patch.dict(os.environ, {"SENTINEL_ACTION_PER_MINUTE": "1"}), \
@@ -341,3 +359,31 @@ class Workflow(IncidentFixture):
         self.post("verify", "investigating")
         detail = self.client.get(self.incident).json()
         self.assertIn("Recovery check failed for consumer_lag", detail["audit"][-1]["event"])
+
+
+class PostgreSQLPool(TestCase):
+    @skipUnless(os.getenv("SENTINEL_TEST_POSTGRES"), "Disposable PostgreSQL is required")
+    def test_checkout_ceiling_and_connection_recovery(self):
+        from psycopg_pool import PoolTimeout
+
+        with patch.dict(os.environ, {
+            "SENTINEL_DATABASE_URL": os.environ["SENTINEL_TEST_POSTGRES"],
+            "SENTINEL_DB_POOL_SIZE": "1", "SENTINEL_DB_POOL_WAIT_SECONDS": "1",
+        }), server_pool():
+            with database("first") as db:
+                pid = db.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+                with self.assertRaises(PoolTimeout), database("second"):
+                    self.fail("A second connection exceeded the pool ceiling")
+            with database("second") as db:
+                actual = db.execute("SELECT current_setting('sentinel.tenant') AS tenant").fetchone()
+                self.assertEqual(actual["tenant"], "second")
+
+            # End only the session acquired above in the disposable test database.
+            import psycopg
+
+            with psycopg.connect(os.environ["SENTINEL_TEST_POSTGRES"]) as control:
+                terminated, = control.execute("SELECT pg_terminate_backend(%s, 3000)", (pid,)).fetchone()
+                self.assertTrue(terminated)
+            with database("third") as db:
+                replacement = db.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+                self.assertNotEqual(replacement, pid)

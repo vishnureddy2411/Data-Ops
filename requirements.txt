@@ -1,5 +1,6 @@
 fastapi==0.141.1
 uvicorn==0.52.1
 psycopg[binary]==3.2.13
+psycopg-pool==3.3.3
 confluent-kafka==2.12.2
 PyJWT[crypto]==2.15.1
