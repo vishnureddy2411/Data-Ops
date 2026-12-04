@@ -65,3 +65,9 @@ CREATE TABLE IF NOT EXISTS ai_request_budget (
     PRIMARY KEY (tenant,actor,day)
 );
 CREATE INDEX IF NOT EXISTS ai_budget_day ON ai_request_budget(day);
+
+CREATE TABLE IF NOT EXISTS request_rate (
+    tenant TEXT NOT NULL, actor TEXT NOT NULL, bucket TEXT NOT NULL,
+    window BIGINT NOT NULL, requests INTEGER NOT NULL CHECK (requests > 0),
+    PRIMARY KEY (tenant,actor,bucket)
+);

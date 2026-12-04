@@ -148,6 +148,17 @@ class Workflow(IncidentFixture):
         self.assertEqual(detail["status"], "investigating")
         self.assertEqual(detail["audit"][-1]["event"], "Generated advisory diagnosis")
 
+    def test_rate_limit_resets_and_covers_operator_routes(self):
+        with patch.dict(os.environ, {"SENTINEL_ACTION_PER_MINUTE": "1"}), \
+                patch("sentinel.rate_limit.time") as clock:
+            clock.time.return_value = 120
+            self.post("plan", "awaiting_approval")
+            denied = self.client.post(self.incident + "/approve")
+            self.assertEqual(denied.status_code, 429)
+            self.assertEqual(denied.headers["Retry-After"], "60")
+            clock.time.return_value = 180
+            self.post("approve", "approved")
+
     def test_ai_budget_reserves_before_provider_call(self):
         with patch.dict(os.environ, {"SENTINEL_REASONING_KEY": "test", "SENTINEL_REASONING_MODEL": "test",
                                      "SENTINEL_AI_CALLS_GLOBAL_DAY": "2", "SENTINEL_AI_CALLS_PER_ACTOR_DAY": "1"}), \
