@@ -34,6 +34,7 @@ def analyze(records, api_key, model):
         api_key,
         {
             "model": model,
+            "max_completion_tokens": 1500,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": (

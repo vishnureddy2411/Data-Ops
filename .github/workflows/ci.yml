@@ -13,7 +13,14 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install pip-audit==2.10.1
-      - run: pip-audit -r requirements-dev.txt
+      - name: Audit Python dependencies and generate CycloneDX SBOM
+        run: pip-audit -r requirements-dev.txt --format cyclonedx-json --output sentinel-python-sbom.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: sentinel-python-sbom
+          path: sentinel-python-sbom.json
+          if-no-files-found: error
       - name: Scan tracked files and history for secrets
         run: |
           scanner_dir="$(mktemp -d)"

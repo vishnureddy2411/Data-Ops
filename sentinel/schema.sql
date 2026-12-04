@@ -58,3 +58,10 @@ CREATE TABLE IF NOT EXISTS action_requests (
     PRIMARY KEY (tenant,incident,cycle),
     FOREIGN KEY (tenant,incident,cycle) REFERENCES actions(tenant,incident,cycle)
 );
+
+CREATE TABLE IF NOT EXISTS ai_request_budget (
+    tenant TEXT NOT NULL, actor TEXT NOT NULL, day TEXT NOT NULL,
+    calls INTEGER NOT NULL CHECK (calls > 0),
+    PRIMARY KEY (tenant,actor,day)
+);
+CREATE INDEX IF NOT EXISTS ai_budget_day ON ai_request_budget(day);

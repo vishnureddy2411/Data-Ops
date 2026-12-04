@@ -148,6 +148,24 @@ class Workflow(IncidentFixture):
         self.assertEqual(detail["status"], "investigating")
         self.assertEqual(detail["audit"][-1]["event"], "Generated advisory diagnosis")
 
+    def test_ai_budget_reserves_before_provider_call(self):
+        with patch.dict(os.environ, {"SENTINEL_REASONING_KEY": "test", "SENTINEL_REASONING_MODEL": "test",
+                                     "SENTINEL_AI_CALLS_GLOBAL_DAY": "2", "SENTINEL_AI_CALLS_PER_ACTOR_DAY": "1"}), \
+                patch("sentinel.reasoning.request_json", return_value={}) as provider:
+            route = self.incident + "/analyze"
+            self.assertEqual(self.client.post(route).status_code, 502)
+            limited = self.client.post(route)
+            self.assertEqual(limited.status_code, 429)
+            self.assertGreater(int(limited.headers["Retry-After"]), 0)
+            provider.assert_called_once()
+            from sentinel.ai_budget import reserve
+            from fastapi import HTTPException
+
+            reserve({"tenant": "second", "actor": "another"})
+            with self.assertRaises(HTTPException) as exhausted:
+                reserve({"tenant": "third", "actor": "different"})
+            self.assertEqual(exhausted.exception.status_code, 429)
+
     def test_concurrent_ingestion_groups_incident_and_audit_is_append_only(self):
         observed = datetime.now(UTC).isoformat()
         payload = dict(source="kafka", signal="consumer_lag", resource="kafka/topic", value=12500,
