@@ -1,6 +1,26 @@
 # DataOps Sentinel
 
-DataOps Sentinel is a streaming reliability dashboard and API. This release demonstrates the incident lifecycle from evidence intake to verified recovery using an operator-approved rollback simulation.
+DataOps Sentinel is a streaming reliability dashboard and API. It correlates pipeline evidence, shows downstream impact, and tracks an incident through operator approval and verified recovery.
+
+## Try the beta at zero cloud cost
+
+**Current beta is v0.4.0.** The local demo uses synthetic evidence and a simulated rollback. It needs no cloud account, hosted Kafka or Flink cluster, or AI API key.
+
+From a checkout, run `docker compose up --build` and open http://localhost:3000. Choose **Run sample incident**, then **Plan simulated rollback**, **Approve simulation**, **Run simulation**, **Ingest sample recovery**, and **Verify recovery**. The incident should appear as **resolved** and show up in **Incident memory**. Run `docker compose down` when finished.
+
+To try a prebuilt image, open a successful run on the [main CI page](https://github.com/vishnureddy2411/Data-Ops/actions/workflows/ci.yml?query=branch%3Amain), download and unzip the `dataops-sentinel-0.4.0` artifact, then run:
+
+```sh
+sha256sum -c dataops-sentinel-0.4.0.tar.gz.sha256
+docker load -i dataops-sentinel-0.4.0.tar.gz
+docker run --rm -p 127.0.0.1:3000:3000 -e SENTINEL_DEMO=1 dataops-sentinel:0.4.0
+```
+
+The prebuilt CI image targets Linux amd64. On Arm, build from the checkout with Docker Compose. The archive is checked in CI by downloading it again and running the demo from the restored image.
+
+Repository maintainers can rerun the complete disposable staging suite from **Actions → CI → Run workflow** on `main`. It tests Kafka, PostgreSQL, Kubernetes pod replacement and image rollback, and Flink monitoring and savepoint restart. The GitHub runners finish and tear down after the run.
+
+For beta feedback, open a [GitHub issue](https://github.com/vishnureddy2411/Data-Ops/issues/new) with the version, operating system, steps to reproduce, expected result, and what happened. Use synthetic or redacted examples. The [architecture and implementation status](docs/architecture.md) records remaining pilot and production work.
 
 ## Run locally
 
