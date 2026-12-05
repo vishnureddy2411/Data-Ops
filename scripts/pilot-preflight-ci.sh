@@ -17,6 +17,9 @@ kubectl --kubeconfig="$sandbox_config" config set-context pilot-test --cluster="
 export KUBECONFIG="$sandbox_config"
 bash scripts/pilot-preflight.sh pilot-test "$namespace" deploy/k8s
 kubectl --context=pilot-test --namespace="$namespace" apply --dry-run=server -k deploy/production -o name
+kubectl --context=pilot-test --namespace="$namespace" apply --dry-run=server -k deploy/pilot -o json |
+  jq -e '.items[] | select(.kind == "Deployment") |
+    .spec.template.spec.containers[0].env | any(.name == "SENTINEL_MONITOR_ONLY" and .value == "1")'
 if kubectl --context=pilot-test --namespace="$namespace" auth can-i get secrets --quiet; then
   printf 'The pilot identity has unexpected Secret access.\n' >&2
   exit 1
