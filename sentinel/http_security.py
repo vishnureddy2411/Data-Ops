@@ -1,6 +1,8 @@
 """Limit API request bodies and set browser isolation headers."""
 
+import asyncio
 import json
+import os
 import logging
 import time
 from datetime import UTC, datetime
@@ -10,6 +12,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
 MAX_API_BODY = 256 * 1024
+BODY_TIMEOUT_SECONDS = 10
 UI_POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self'; "
     "connect-src 'self'; img-src 'self'; base-uri 'none'; "
@@ -58,6 +61,10 @@ class RequestLog:
 class HTTPSecurity:
     def __init__(self, app):
         self.app = app
+        self.api_limit = int(os.getenv("SENTINEL_API_CONCURRENCY", "64"))
+        if self.api_limit < 1:
+            raise ValueError("SENTINEL_API_CONCURRENCY must be positive")
+        self.api_in_flight = 0
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -79,7 +86,21 @@ class HTTPSecurity:
                     headers["content-security-policy"] = UI_POLICY
             await send(message)
 
-        if api and scope["method"] in {"POST", "PUT", "PATCH"}:
+        if not api:
+            await self.app(scope, receive, protected_send)
+            return
+        if self.api_in_flight >= self.api_limit:
+            await JSONResponse({"detail": "API is temporarily busy"}, status_code=503,
+                               headers={"Retry-After": "3"})(scope, receive, protected_send)
+            return
+        self.api_in_flight += 1
+        try:
+            await self.handle_api(scope, receive, protected_send)
+        finally:
+            self.api_in_flight -= 1
+
+    async def handle_api(self, scope, receive, protected_send):
+        if scope["method"] in {"POST", "PUT", "PATCH"}:
             headers = Headers(scope=scope)
             size_headers = headers.getlist("content-length")
             if size_headers and (len(size_headers) != 1 or not size_headers[0].isascii()
@@ -95,16 +116,23 @@ class HTTPSecurity:
 
             body = bytearray()
             more = True
-            while more:
-                event = await receive()
-                if event["type"] == "http.disconnect":
-                    return
-                chunk = event.get("body", b"")
-                if len(body) + len(chunk) > MAX_API_BODY:
-                    await self.reject(scope, receive, protected_send)
-                    return
-                body.extend(chunk)
-                more = event.get("more_body", False)
+            try:
+                async with asyncio.timeout(BODY_TIMEOUT_SECONDS):
+                    while more:
+                        event = await receive()
+                        if event["type"] == "http.disconnect":
+                            return
+                        chunk = event.get("body", b"")
+                        if len(body) + len(chunk) > MAX_API_BODY:
+                            await self.reject(scope, receive, protected_send)
+                            return
+                        body.extend(chunk)
+                        more = event.get("more_body", False)
+            except TimeoutError:
+                await JSONResponse({"detail": "Request body upload timed out"}, status_code=408)(
+                    scope, receive, protected_send,
+                )
+                return
 
             replayed = False
 

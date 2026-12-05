@@ -24,6 +24,7 @@
   <section id="workspace" hidden>
     <nav class="side" aria-label="Workspace">
       <a href="#overview">Overview</a>
+      <a href="#telemetry">Telemetry</a>
       <a href="#incidents">Incidents</a>
       <a href="#approvals">Approvals</a>
       <a href="#recoveries">Recovery history</a>
@@ -49,6 +50,15 @@
         </aside>
         <section id="detail" class="detail" aria-label="Incident details"></section>
       </div>
+      <section id="telemetry" class="panel" aria-labelledby="telemetry-title" hidden>
+        <div class="section-head"><h2 id="telemetry-title">Observed sources</h2><button id="refresh-telemetry">Refresh</button></div>
+        <p class="empty">Observations older than 5 minutes are flagged. Sources that have never reported do not appear.</p>
+        <div id="telemetry-results" aria-live="polite"></div>
+        <nav class="actions" aria-label="Telemetry pages">
+          <button id="previous-telemetry" hidden>Previous</button>
+          <button id="next-telemetry" hidden>Next</button>
+        </nav>
+      </section>
       <section id="recoveries" class="panel" aria-label="Recovery history" hidden>
         <form id="memory-form">
           <label for="memory-query">Search verified recoveries</label>

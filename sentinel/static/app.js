@@ -15,11 +15,13 @@ let reasoningEnabled;
 let ssoEnabled;
 let selected;
 let pageCursors = [null];
+let telemetryCursors = [null];
 let currentPage;
 let currentSection;
 let refreshVersion = 0;
 const pages = {
   overview: ["Overview", "Track streaming incidents, approvals, and verified recoveries."],
+  telemetry: ["Telemetry", "See when each pipeline source last reported a health observation."],
   incidents: ["Incidents", "Investigate streaming failures and review pipeline evidence."],
   approvals: ["Approvals", "Review remediation plans awaiting an operator decision."],
   recoveries: ["Recovery history", "Find verified recoveries and revisit their incident records."],
@@ -34,7 +36,10 @@ const sections = {
 async function loadPage() {
   const [page, id, section] = location.hash.slice(1).split("/");
   const nextPage = Object.hasOwn(pages, page) ? page : "overview";
-  if (nextPage !== currentPage) pageCursors = [null];
+  if (nextPage !== currentPage) {
+    pageCursors = [null];
+    telemetryCursors = [null];
+  }
   currentPage = nextPage;
   currentSection = Object.hasOwn(sections, section) ? section : nextPage === "approvals" ? "actions" : "diagnosis";
   selected = /^[1-9][0-9]*$/.test(id) && Number.isSafeInteger(Number(id)) ? Number(id) : undefined;
@@ -47,6 +52,7 @@ async function loadPage() {
     else link.removeAttribute("aria-current");
   }
   byId("overview").hidden = currentPage !== "overview";
+  byId("telemetry").hidden = currentPage !== "telemetry";
   byId("recoveries").hidden = currentPage !== "recoveries";
   byId("incident-workspace").hidden = currentPage !== "incidents" && currentPage !== "approvals";
   byId("queue-title").textContent = currentPage === "approvals" ? "Pending approvals" : "Incident queue";
@@ -131,6 +137,10 @@ function incidentEntry(item, href) {
 
 async function refresh() {
   const version = ++refreshVersion;
+  if (currentPage === "telemetry") {
+    await refreshTelemetry(telemetryCursors, version);
+    return;
+  }
   if (currentPage === "recoveries") {
     await searchMemory();
     return;
@@ -324,6 +334,48 @@ function renderIncident(incident) {
   byId("detail").replaceChildren(heading, tabs, ...views[currentSection]());
 }
 
+async function refreshTelemetry(cursors, version) {
+  const cursor = cursors.at(-1);
+  const query = new URLSearchParams(cursor ? {
+    after_pipeline: cursor.pipeline, after_source: cursor.source,
+  } : {});
+  const report = await api("/api/telemetry?" + query);
+  if (version !== refreshVersion) return;
+  telemetryCursors = cursors;
+  const results = byId("telemetry-results");
+  results.replaceChildren();
+  if (!report.observations.length) {
+    results.append(node("p", "No observations on this page.", "empty"));
+  } else {
+    const table = node("table", undefined, "telemetry-table");
+    const head = table.createTHead().insertRow();
+    for (const title of ["Pipeline", "Source", "Last observation", "Freshness"]) {
+      const column = node("th", title);
+      column.scope = "col";
+      head.append(column);
+    }
+    const body = table.createTBody();
+    for (const observation of report.observations) {
+      const age = Date.parse(report.as_of) - Date.parse(observation.last_observed);
+      const stale = age > 300_000;
+      const row = body.insertRow();
+      for (const value of [observation.pipeline, observation.source, time(observation.last_observed)]) {
+        row.insertCell().textContent = value;
+      }
+      const badge = node("span", stale ? "Stale" : "Recent", "badge");
+      badge.dataset.status = stale ? "awaiting_approval" : "resolved";
+      row.insertCell().append(badge);
+    }
+    results.append(table);
+  }
+  const previous = byId("previous-telemetry");
+  const next = byId("next-telemetry");
+  previous.hidden = cursors.length === 1;
+  next.hidden = report.next === null;
+  previous.onclick = () => run(() => refreshTelemetry(cursors.slice(0, -1), ++refreshVersion), previous);
+  next.onclick = () => run(() => refreshTelemetry([...cursors, report.next], ++refreshVersion), next);
+}
+
 async function searchMemory() {
   const query = new URLSearchParams({ q: byId("memory-query").value.trim() });
   const matches = await api("/api/memory?" + query);
@@ -347,6 +399,7 @@ byId("login-form").onsubmit = (event) => {
   token = byId("token").value;
   run(connect, event.submitter);
 };
+byId("refresh-telemetry").onclick = (event) => run(refresh, event.currentTarget);
 byId("refresh").onclick = (event) => run(refresh, event.currentTarget);
 byId("signout").onclick = (event) => run(async () => {
   if (ssoEnabled) {

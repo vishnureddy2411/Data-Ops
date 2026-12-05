@@ -166,6 +166,26 @@ class Workflow(IncidentFixture):
         self.assertEqual(summary, {"open": 2, "awaiting_approval": 0, "resolved": 0})
         self.assertEqual(self.client.get("/api/incidents?limit=201").status_code, 422)
 
+    def test_telemetry_paginates_latest_health_observations_by_tenant(self):
+        reading = self.signal("kafka", "consumer_lag", "kafka/payments.raw", 0, 10000, "healthy-lag")
+        response = self.client.get("/api/telemetry?limit=1")
+        self.assertEqual(response.status_code, 200)
+        report = response.json()
+        self.assertEqual([item["source"] for item in report["observations"]], ["flink"])
+        cursor = report["next"]
+        report = self.client.get("/api/telemetry?limit=1", params={
+            "after_pipeline": cursor["pipeline"], "after_source": cursor["source"],
+        }).json()
+        self.assertEqual(report["observations"], [{
+            "pipeline": "payments-enrichment", "source": "kafka",
+            "last_observed": datetime.fromisoformat(reading["timestamp"]).isoformat(timespec="microseconds"),
+        }])
+        self.assertIsNone(report["next"])
+        self.assertEqual(self.client.get("/api/telemetry?after_pipeline=payments").status_code, 400)
+        self.assertEqual(self.client.get("/api/telemetry", headers={
+            "Authorization": "Bearer other",
+        }).json()["observations"], [])
+
     def test_rate_limit_resets_and_covers_operator_routes(self):
         with patch.dict(os.environ, {"SENTINEL_ACTION_PER_MINUTE": "1"}), \
                 patch("sentinel.rate_limit.time") as clock:

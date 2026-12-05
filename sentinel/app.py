@@ -410,6 +410,29 @@ def incident_summary(account: Identity):
             "resolved": resolved}
 
 
+@app.get("/api/telemetry")
+def telemetry(account: Identity,
+              limit: Annotated[int, Query(ge=1, le=100)] = 50,
+              after_pipeline: Name | None = None, after_source: Name | None = None):
+    if (after_pipeline is None) != (after_source is None):
+        raise HTTPException(400, "Both telemetry cursor fields are required")
+    query = """SELECT pipeline,source,MAX(timestamp) AS last_observed FROM evidence
+               WHERE tenant=? AND signal IN ('consumer_lag','backpressure','checkpoint_failures','freshness_delay')"""
+    parameters = [account["tenant"]]
+    if after_pipeline is not None:
+        query += " AND (pipeline,source) > (?,?)"
+        parameters.extend((after_pipeline, after_source))
+    with database(account["tenant"]) as db:
+        rows = [dict(row) for row in db.execute(
+            query + " GROUP BY pipeline,source ORDER BY pipeline,source LIMIT ?", (*parameters, limit + 1))]
+    rows, more = rows[:limit], len(rows) > limit
+    return {
+        "observations": rows,
+        "as_of": now(),
+        "next": {key: rows[-1][key] for key in ("pipeline", "source")} if more else None,
+    }
+
+
 @app.get("/api/metrics", response_class=PlainTextResponse)
 def metrics(account: Identity):
     tenant = account["tenant"]
