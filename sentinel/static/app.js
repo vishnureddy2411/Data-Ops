@@ -11,6 +11,7 @@ sessionStorage.removeItem("sentinel-token");
 let token;
 let user;
 let demoEnabled;
+let monitoringOnly;
 let reasoningEnabled;
 let ssoEnabled;
 let selected;
@@ -80,11 +81,10 @@ window.addEventListener("hashchange", () => {
   }
 });
 
-async function api(path, method = "GET", metadata = null) {
-  const response = await fetch(path, {
-    method,
-    headers: token ? { Authorization: "Bearer " + token } : {},
-  });
+async function api(path, method = "GET", metadata = null, payload) {
+  const headers = token ? { Authorization: "Bearer " + token } : {};
+  if (payload !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(path, { method, headers, body: JSON.stringify(payload) });
   const data = await response.json();
   if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Request failed");
   if (metadata) metadata(response.headers);
@@ -131,7 +131,8 @@ function panel(title, items, empty) {
 function incidentEntry(item, href) {
   const link = node("a", item.pipeline, "queue-entry");
   link.href = href;
-  link.append(node("small", "#" + item.id + " · " + label(item.status)));
+  const status = item.manually_closed ? "Closed by operator" : label(item.status);
+  link.append(node("small", "#" + item.id + " · " + status));
   return link;
 }
 
@@ -206,16 +207,21 @@ async function refresh() {
     byId("detail").replaceChildren(panel("Incident details", [], "An incident will appear here when telemetry crosses a threshold."));
     return;
   }
-  const incident = await api("/api/incidents/" + selected);
-  if (version === refreshVersion) renderIncident(incident);
+  const incidentPath = "/api/incidents/" + selected;
+  const historySection = ["evidence", "audit"].includes(currentSection) ? currentSection : null;
+  const [incident, historyPage] = await Promise.all([
+    api(incidentPath + "?include_history=false"),
+    historySection ? api(incidentPath + "/" + historySection) : null,
+  ]);
+  if (version === refreshVersion) renderIncident(incident, historyPage);
 }
 
-function renderIncident(incident) {
+function renderIncident(incident, historyPage) {
   const heading = node("section", undefined, "panel");
   const head = node("div", undefined, "detail-head");
   const title = node("div");
   title.append(node("div", "INCIDENT #" + incident.id, "eyebrow"), node("h2", incident.pipeline));
-  const badge = node("span", label(incident.status), "badge");
+  const badge = node("span", incident.manually_closed ? "Closed by operator" : label(incident.status), "badge");
   badge.dataset.status = incident.status;
   head.append(title, badge);
   heading.append(head, node("p", "Opened " + time(incident.opened)));
@@ -245,6 +251,7 @@ function renderIncident(incident) {
     " · " + action.expected.container + " → " + action.expected.previous_image, "muted"));
   if (user.role === "operator") {
     for (const [name, operation] of choices[incident.status] || []) {
+      if (monitoringOnly && ["plan", "approve", "execute"].includes(operation)) continue;
       if (operation === "plan" && !incident.hypotheses.some((item) => item.target)) continue;
       const button = node("button", name, actions.children.length ? "" : "primary");
       button.onclick = () => run(async () => {
@@ -304,11 +311,6 @@ function renderIncident(incident) {
   const diagnoses = advisory?.hypotheses.map((item) => [
     item.title, item.explanation + " · Evidence " + item.evidence.join(", "),
   ]) || [];
-  const evidence = incident.evidence.map((event) => [
-    label(event.signal) + " · " + event.value.toLocaleString() + " · " + event.resource,
-    time(event.timestamp) + " · " + event.source + " · " + event.event_id +
-      (event.signal === "deployment" ? "" : " · threshold " + event.threshold),
-  ]);
   const related = incident.related_recoveries.map((entry) => [
     "#" + entry.incident + " · " + entry.pipeline,
     entry.diagnosis + " · " + label(entry.action) + " · " + time(entry.resolved),
@@ -321,17 +323,97 @@ function renderIncident(incident) {
       panel("Downstream impact", incident.impact.map((value) => [value]), "No downstream lineage recorded."),
       ...(related.length ? [panel("Similar verified recoveries", related, "")] : []),
     ],
-    evidence: () => [panel("Evidence timeline", evidence, "No evidence recorded.")],
+    evidence: () => [historyPanel(incident.id, "evidence", historyPage)],
     actions: () => {
       const controls = panel("Remediation", [], actions.children.length ? "" : "No operator actions available.");
       if (actions.children.length) controls.replaceChildren(node("h3", "Remediation"), actions);
+      if (monitoringOnly) controls.prepend(node("p", "Monitor-only mode is active.", "muted"));
+      if (user.role === "operator" && incident.status === "investigating") {
+        return [controls, closurePanel(incident)];
+      }
       return [controls];
     },
-    audit: () => [panel("Audit history", incident.audit.map((entry) => [
-      entry.event, time(entry.timestamp) + " · " + entry.actor,
-    ]), "No audit entries.")],
+    audit: () => [historyPanel(incident.id, "audit", historyPage)],
   };
   byId("detail").replaceChildren(heading, tabs, ...views[currentSection]());
+}
+
+function historyPanel(incident, section, firstPage) {
+  const title = section === "evidence" ? "Evidence timeline" : "Audit history";
+  let cursor = firstPage.next;
+  const items = [...firstPage.items];
+  const container = node("div");
+  const more = node("button", "Load older");
+  more.className = "empty";
+  function render() {
+    const rows = items.map((entry) => section === "audit" ? [
+      entry.event, time(entry.timestamp) + " · " + entry.actor,
+    ] : [
+      label(entry.signal) + " · " + entry.value.toLocaleString() + " · " + entry.resource,
+      time(entry.timestamp) + " · " + entry.source + " · " + entry.event_id +
+        (entry.signal === "deployment" ? "" : " · threshold " + entry.threshold),
+    ]);
+    const content = panel(title, rows, "No entries recorded.");
+    container.replaceChildren(content);
+    if (cursor) content.append(more);
+  }
+  more.onclick = () => run(async () => {
+    const query = new URLSearchParams(cursor);
+    const page = await api("/api/incidents/" + incident + "/" + section + "?" + query);
+    items.push(...page.items);
+    cursor = page.next;
+    render();
+  }, more);
+  render();
+  return container;
+}
+
+function closurePanel(incident) {
+  const section = node("section", undefined, "panel");
+  section.append(node("h3", "Close incident"));
+  const form = node("form");
+  const outcomes = node("select");
+  outcomes.id = "closure-outcome";
+  for (const [value, name] of [
+    ["", "Choose an outcome"], ["recovered_externally", "Recovered outside Sentinel"],
+    ["false_positive", "False positive"],
+  ]) {
+    const option = node("option", name);
+    option.value = value;
+    outcomes.append(option);
+  }
+  outcomes.required = true;
+  const outcomeLabel = node("label", "Outcome");
+  outcomeLabel.htmlFor = outcomes.id;
+  const reason = node("textarea");
+  reason.id = "closure-reason";
+  reason.maxLength = 400;
+  reason.required = true;
+  const reasonLabel = node("label", "Reason recorded in audit history");
+  reasonLabel.htmlFor = reason.id;
+  const submit = node("button", "Close incident");
+  form.append(outcomeLabel, outcomes, reasonLabel, reason, submit);
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+      await api("/api/incidents/" + incident.id + "/close", "POST", null, {
+        outcome: outcomes.value, reason: reason.value,
+      });
+      await navigate(incidentLink("incidents", incident.id, "audit"));
+    }, submit);
+  };
+  section.append(form);
+  return section;
+}
+
+function renderExpectedSources(entries) {
+  const results = byId("expected-sources");
+  const items = entries.map((entry) => [
+    entry.pipeline + " · " + entry.source + " · " + entry.resource + " · " + label(entry.signal),
+    label(entry.state) + " · " + (entry.last_observed ? time(entry.last_observed) : "No observations") +
+      " · Maximum age " + entry.max_age_seconds + " seconds",
+  ]);
+  results.replaceChildren(panel("Expected sources", items, "No expected sources configured for this workspace."));
 }
 
 async function refreshTelemetry(cursors, version) {
@@ -339,9 +421,12 @@ async function refreshTelemetry(cursors, version) {
   const query = new URLSearchParams(cursor ? {
     after_pipeline: cursor.pipeline, after_source: cursor.source,
   } : {});
-  const report = await api("/api/telemetry?" + query);
+  const [report, expected] = await Promise.all([
+    api("/api/telemetry?" + query), api("/api/telemetry/expected"),
+  ]);
   if (version !== refreshVersion) return;
   telemetryCursors = cursors;
+  renderExpectedSources(expected);
   const results = byId("telemetry-results");
   results.replaceChildren();
   if (!report.observations.length) {
@@ -418,6 +503,7 @@ byId("demo").onclick = (event) => run(async () => {
 run(async () => {
   const config = await api("/api/config");
   demoEnabled = config.demo;
+  monitoringOnly = config.monitor_only;
   reasoningEnabled = config.reasoning;
   ssoEnabled = config.sso;
   byId("sso").hidden = !ssoEnabled;

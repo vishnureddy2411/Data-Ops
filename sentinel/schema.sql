@@ -13,7 +13,10 @@ CREATE TABLE IF NOT EXISTS evidence (
     FOREIGN KEY (tenant,incident) REFERENCES incidents(tenant,id)
 );
 CREATE INDEX IF NOT EXISTS evidence_timeline ON evidence(tenant,incident,timestamp);
+CREATE INDEX IF NOT EXISTS evidence_timeline_cursor ON evidence(tenant,incident,timestamp,event_id);
 CREATE INDEX IF NOT EXISTS pipeline_evidence ON evidence(tenant,pipeline,timestamp);
+CREATE INDEX IF NOT EXISTS expected_source_evidence
+    ON evidence(tenant,pipeline,source,resource,signal,timestamp);
 CREATE TABLE IF NOT EXISTS lineage (
     tenant TEXT, upstream TEXT, downstream TEXT,
     PRIMARY KEY (tenant,upstream,downstream)

@@ -1,0 +1,25 @@
+{
+  "pilot": [
+    {
+      "pipeline": "payments-enrichment",
+      "source": "kafka",
+      "resource": "kafka/payments.raw",
+      "signal": "consumer_lag",
+      "max_age_seconds": 120
+    },
+    {
+      "pipeline": "payments-enrichment",
+      "source": "flink",
+      "resource": "flink/payments-enrichment",
+      "signal": "backpressure",
+      "max_age_seconds": 120
+    },
+    {
+      "pipeline": "payments-enrichment",
+      "source": "flink",
+      "resource": "flink/payments-enrichment",
+      "signal": "checkpoint_failures",
+      "max_age_seconds": 120
+    }
+  ]
+}

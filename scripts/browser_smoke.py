@@ -91,6 +91,13 @@ def verify(origin):
         page.get_by_role("link", name="payments-enrichment").click()
         expect(page.locator("#detail .badge")).to_have_text("resolved")
         expect(page.get_by_role("heading", name="Root cause hypotheses")).to_be_visible()
+        page.get_by_role("button", name="Run sample incident").click()
+        page.get_by_role("link", name="Remediation", exact=True).click()
+        page.get_by_label("Outcome", exact=True).select_option("false_positive")
+        page.get_by_label("Reason recorded in audit history").fill("Sample alert was reviewed")
+        page.get_by_role("button", name="Close incident", exact=True).click()
+        expect(page.locator("#detail .badge")).to_have_text("Closed by operator")
+        expect(page.get_by_text("Operator closed incident (false positive): Sample alert was reviewed")).to_be_visible()
         browser.close()
 
     print("Browser smoke passed on desktop and mobile viewports. Pagination, keyboard retry and incident recovery verified.")

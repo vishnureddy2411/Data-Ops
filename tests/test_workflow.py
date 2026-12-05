@@ -1,7 +1,8 @@
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 import tempfile
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -185,6 +186,72 @@ class Workflow(IncidentFixture):
         self.assertEqual(self.client.get("/api/telemetry", headers={
             "Authorization": "Bearer other",
         }).json()["observations"], [])
+
+    def test_monitor_only_blocks_actions_and_audits_manual_closure(self):
+        self.post("plan", "awaiting_approval")
+        with patch.dict(os.environ, {"SENTINEL_MONITOR_ONLY": "1"}):
+            for operation in ("plan", "approve", "execute"):
+                self.assertEqual(self.client.post(self.incident + "/" + operation).status_code, 403)
+            self.post("reject", "investigating")
+            payload = {"outcome": "recovered_externally", "reason": "Operator observed normal throughput"}
+            for account, status in (("viewer", 403), ("other", 404)):
+                denied = self.client.post(self.incident + "/close", json=payload,
+                                          headers={"Authorization": "Bearer " + account})
+                self.assertEqual(denied.status_code, status)
+            closed = self.client.post(self.incident + "/close", json=payload)
+            self.assertEqual(closed.json(), {"status": "resolved", "manually_closed": True})
+            self.assertEqual(self.client.post(self.incident + "/close", json=payload).status_code, 409)
+            self.assertTrue(self.client.get(self.incident).json()["manually_closed"])
+            self.assertTrue(self.client.get("/api/incidents").json()[0]["manually_closed"])
+            self.assertEqual(self.client.get("/api/incidents/summary").json()["resolved"], 0)
+            self.assertEqual(self.client.get("/api/memory").json(), [])
+            self.assertIn(payload["reason"], self.client.get(self.incident + "/audit").json()["items"][0]["event"])
+            next_id = self.client.post("/api/demo/incident").json()["incident_id"]
+            self.assertNotEqual(self.incident, f"/api/incidents/{next_id}")
+
+    def test_expected_telemetry_distinguishes_missing_stale_and_recent(self):
+        expected = [
+            {"pipeline": "payments-enrichment", "source": "kafka", "signal": "consumer_lag",
+             "resource": resource, "max_age_seconds": 120}
+            for resource in ("kafka/payments.raw", "kafka/old", "kafka/missing")
+        ]
+        older = (datetime.now(UTC) - timedelta(minutes=6)).isoformat()
+        result = self.client.post("/api/evidence", json={
+            **{key: value for key, value in expected[1].items() if key != "max_age_seconds"},
+            "event_id": "old-observation", "value": 0, "threshold": 1, "timestamp": older,
+        })
+        self.assertEqual(result.status_code, 202)
+        with patch.dict(os.environ, {"SENTINEL_EXPECTED_SOURCES": json.dumps({"sandbox": expected})}):
+            response = self.client.get("/api/telemetry/expected").json()
+            self.assertEqual([row["state"] for row in response], ["recent", "stale", "missing"])
+            self.assertIsNone(response[-1]["last_observed"])
+            other = self.client.get("/api/telemetry/expected", headers={"Authorization": "Bearer other"})
+            self.assertEqual(other.json(), [])
+
+    def test_incident_history_pages_preserve_full_detail_for_existing_clients(self):
+        self.post("plan", "awaiting_approval")
+        self.post("reject", "investigating")
+        full = self.client.get(self.incident).json()
+        compact = self.client.get(self.incident + "?include_history=false").json()
+        self.assertEqual(compact["evidence"], [])
+        self.assertEqual(compact["audit"], [])
+        self.assertEqual(compact["hypotheses"], full["hypotheses"])
+
+        for section in ("audit", "evidence"):
+            with self.subTest(section=section):
+                route = self.incident + "/" + section
+                items = []
+                parameters = {"limit": 1}
+                for _ in full[section]:
+                    response = self.client.get(route, params=parameters)
+                    self.assertEqual(response.status_code, 200)
+                    page = response.json()
+                    items.extend(page["items"])
+                    parameters.update(page["next"] or {})
+                self.assertIsNone(page["next"])
+                self.assertEqual([{k: v for k, v in item.items() if k != "sequence"} for item in items],
+                                 list(reversed(full[section])))
+                self.assertEqual(self.client.get(route, headers={"Authorization": "Bearer other"}).status_code, 404)
 
     def test_rate_limit_resets_and_covers_operator_routes(self):
         with patch.dict(os.environ, {"SENTINEL_ACTION_PER_MINUTE": "1"}), \
