@@ -64,7 +64,7 @@ p, .muted { color: var(--muted); }
 .actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
 .empty { margin-top: 12px; overflow-wrap: anywhere; }
 .narrow { width: min(520px, calc(100% - 32px)); margin: 32px auto; }
-form { display: grid; gap: 10px; }
+form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .narrow form { margin-top: 18px; }
 .search-controls { display: flex; gap: 10px; margin-bottom: 8px; }
 .search-controls input { flex: 1; }
