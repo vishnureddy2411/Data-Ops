@@ -18,17 +18,26 @@ cleanup() {
 trap cleanup EXIT
 
 sql=scripts/staging-pipeline.sql
+live=false
 if [[ "${1:-}" == "--wikimedia" ]]; then
   sql=scripts/wikimedia-pilot.sql
   export SENTINEL_PILOT_WIKIMEDIA="$work_dir/wikimedia.json"
   python -m scripts.wikimedia_pilot "$SENTINEL_PILOT_WIKIMEDIA"
+elif [[ "${1:-}" == "--wikimedia-live" && $# == 1 ]]; then
+  : "${SENTINEL_PILOT_URL:?Set the URL of your monitor-only Sentinel instance}"
+  sql=scripts/wikimedia-pilot.sql
+  live=true
 elif (( $# )); then
-  echo "Usage: $0 [--wikimedia]" >&2
+  echo "Usage: $0 [--wikimedia | --wikimedia-live]" >&2
   exit 2
 fi
 
 "${compose[@]}" up -d kafka flink-jobmanager flink-taskmanager
-python -m scripts.staging_pipeline prepare
+if "$live"; then
+  python -c 'from scripts.staging_pipeline import prepare; prepare(seed=False)'
+else
+  python -m scripts.staging_pipeline prepare
+fi
 connector=https://repo.maven.apache.org/maven2/org/apache/flink/flink-sql-connector-kafka/3.4.0-1.20/flink-sql-connector-kafka-3.4.0-1.20.jar
 if ! curl -fsSL --retry 3 "$connector" -o "$work_dir/kafka.jar"; then
   mirror="https://maven-central.storage-download.googleapis.com${connector#https://repo.maven.apache.org}"
@@ -41,6 +50,10 @@ printf '%s  %s\n' b860724fd97d7da0901bfc3859680442f4c1aa2b35ab944407558b393a1cf9
 if [[ -z "${SENTINEL_PILOT_URL:-}" ]]; then
   kubectl --namespace=sentinel-ha port-forward service/dataops-sentinel 31104:3000 >"$work_dir/port-forward.log" 2>&1 &
   forward_pid=$!
+fi
+if "$live"; then
+  python -X faulthandler -m scripts.wikimedia_live
+  exit
 fi
 python -X faulthandler -m scripts.staging_pipeline observe
 if [[ -n "${SENTINEL_BENCHMARK_TOKEN:-}" ]]; then
