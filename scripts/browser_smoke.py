@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from shutil import which
 from urllib.request import Request, urlopen
 
@@ -18,10 +18,11 @@ def verify(origin):
             return json.load(response)
 
     for index in range(51):
+        observed = datetime.now(UTC) - timedelta(minutes=6 if index == 0 else 0)
         post("/api/evidence", {
             "pipeline": f"browser-check-{index:03}", "event_id": f"browser-test-{index}",
             "resource": f"kafka/browser-test-{index}", "source": "kafka", "signal": "consumer_lag",
-            "timestamp": datetime.now(UTC).isoformat(), "value": 4, "threshold": 1,
+            "timestamp": observed.isoformat(), "value": 4, "threshold": 1,
         })
 
     chrome = which("google-chrome") or which("chromium")
@@ -58,6 +59,12 @@ def verify(origin):
         page = browser.new_page()
         page.goto(origin)
         page.get_by_role("button", name="Run sample incident").click()
+        expect(page.get_by_role("heading", name="Root cause hypotheses")).to_be_visible()
+        page.get_by_role("link", name="Telemetry", exact=True).click()
+        expect(page.get_by_role("row").filter(has_text="browser-check-000")).to_contain_text("Stale")
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(page.get_by_role("row").filter(has_text="payments-enrichment").first).to_contain_text("Recent")
+        page.go_back()
         expect(page.get_by_role("heading", name="Root cause hypotheses")).to_be_visible()
         page.get_by_role("link", name="Evidence", exact=True).click()
         expect(page.get_by_role("heading", name="Evidence timeline")).to_be_visible()
