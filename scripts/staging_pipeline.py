@@ -105,7 +105,7 @@ def expect_totals(count):
         consumer.close()
 
 
-def prepare():
+def prepare(seed=True):
     client = admin()
 
     def broker_ready():
@@ -118,7 +118,8 @@ def prepare():
         request_timeout=20,
     ).values():
         future.result(21)
-    produce(0, 16)
+    if seed:
+        produce(0, 16)
     wait_until("Flink task manager", lambda: request_json(FLINK + "/taskmanagers")["taskmanagers"])
 
 

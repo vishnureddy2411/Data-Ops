@@ -13,6 +13,7 @@ CREATE TABLE pilot_input (old_bytes BIGINT, new_bytes BIGINT) WITH (
 CREATE TABLE pilot_output (
   category STRING,
   total_bytes BIGINT,
+  edit_count BIGINT,
   PRIMARY KEY (category) NOT ENFORCED
 ) WITH (
   'connector' = 'upsert-kafka',
@@ -22,7 +23,7 @@ CREATE TABLE pilot_output (
   'value.format' = 'json'
 );
 INSERT INTO pilot_output
-SELECT category, SUM(byte_change)
+SELECT category, SUM(byte_change), COUNT(*)
 FROM (
   SELECT CASE WHEN new_bytes > old_bytes THEN 'growth'
               WHEN new_bytes < old_bytes THEN 'shrink'
