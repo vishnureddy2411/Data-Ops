@@ -15,6 +15,64 @@ let reasoningEnabled;
 let ssoEnabled;
 let selected;
 let pageCursors = [null];
+let currentPage;
+let currentSection;
+let refreshVersion = 0;
+const pages = {
+  overview: ["Overview", "Track streaming incidents, approvals, and verified recoveries."],
+  incidents: ["Incidents", "Investigate streaming failures and review pipeline evidence."],
+  approvals: ["Approvals", "Review remediation plans awaiting an operator decision."],
+  recoveries: ["Recovery history", "Find verified recoveries and revisit their incident records."],
+};
+const sections = {
+  diagnosis: "Diagnosis",
+  evidence: "Evidence",
+  actions: "Remediation",
+  audit: "Audit history",
+};
+
+async function loadPage() {
+  const [page, id, section] = location.hash.slice(1).split("/");
+  const nextPage = Object.hasOwn(pages, page) ? page : "overview";
+  if (nextPage !== currentPage) pageCursors = [null];
+  currentPage = nextPage;
+  currentSection = Object.hasOwn(sections, section) ? section : nextPage === "approvals" ? "actions" : "diagnosis";
+  selected = /^[1-9][0-9]*$/.test(id) && Number.isSafeInteger(Number(id)) ? Number(id) : undefined;
+  const [title, description] = pages[currentPage];
+  document.title = title + " · DataOps Sentinel";
+  byId("page-title").textContent = title;
+  byId("page-description").textContent = description;
+  for (const link of document.querySelectorAll(".side a")) {
+    if (link.hash === "#" + currentPage) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  byId("overview").hidden = currentPage !== "overview";
+  byId("recoveries").hidden = currentPage !== "recoveries";
+  byId("incident-workspace").hidden = currentPage !== "incidents" && currentPage !== "approvals";
+  byId("queue-title").textContent = currentPage === "approvals" ? "Pending approvals" : "Incident queue";
+  byId("queue").replaceChildren();
+  byId("detail").replaceChildren();
+  byId("previous-incidents").hidden = true;
+  byId("next-incidents").hidden = true;
+  await refresh();
+}
+
+function incidentLink(page, id, section) {
+  return "#" + page + "/" + id + "/" + section;
+}
+
+function navigate(hash) {
+  if (location.hash !== hash) history.pushState(null, "", hash);
+  byId("page-title").focus();
+  return loadPage();
+}
+
+window.addEventListener("hashchange", () => {
+  if (user) {
+    byId("page-title").focus();
+    run(loadPage);
+  }
+});
 
 async function api(path, method = "GET", metadata = null) {
   const response = await fetch(path, {
@@ -48,8 +106,7 @@ async function connect() {
   byId("signout").hidden = false;
   byId("tenant").textContent = user.tenant + " / " + user.role;
   byId("demo").hidden = !demoEnabled || user.actor !== "demo-operator";
-  await refresh();
-  await searchMemory();
+  await loadPage();
 }
 
 function panel(title, items, empty) {
@@ -65,33 +122,56 @@ function panel(title, items, empty) {
   return section;
 }
 
+function incidentEntry(item, href) {
+  const link = node("a", item.pipeline, "queue-entry");
+  link.href = href;
+  link.append(node("small", "#" + item.id + " · " + label(item.status)));
+  return link;
+}
+
 async function refresh() {
-  const query = new URLSearchParams({ limit: 50 });
-  if (pageCursors.at(-1)) query.set("before", pageCursors.at(-1));
+  const version = ++refreshVersion;
+  if (currentPage === "recoveries") {
+    await searchMemory();
+    return;
+  }
+  const overview = currentPage === "overview";
+  const approvals = currentPage === "approvals";
+  const query = new URLSearchParams({ limit: overview ? 5 : 50 });
+  if (approvals) query.set("status", "awaiting_approval");
+  if (!overview && pageCursors.at(-1)) query.set("before", pageCursors.at(-1));
   let nextPage;
   const [incidents, summary] = await Promise.all([
     api("/api/incidents?" + query, "GET", (headers) => { nextPage = headers.get("X-Next-Before"); }),
-    api("/api/incidents/summary"),
+    overview ? api("/api/incidents/summary") : null,
   ]);
+  if (version !== refreshVersion) return;
+  if (overview) {
+    const counts = [
+      ["Open incidents", summary.open, "#incidents"],
+      ["Awaiting approval", summary.awaiting_approval, "#approvals"],
+      ["Verified recoveries", summary.resolved, "#recoveries"],
+    ];
+    byId("stats").replaceChildren(...counts.map(([title, count, href]) => {
+      const stat = node("a", title, "stat");
+      stat.href = href;
+      stat.append(node("strong", count));
+      return stat;
+    }));
+    byId("recent").replaceChildren(...incidents.map((item) =>
+      incidentEntry(item, incidentLink("incidents", item.id, "diagnosis"))));
+    if (!incidents.length) byId("recent").append(node("p", "No incidents recorded.", "empty"));
+    return;
+  }
+  if (approvals && !incidents.some((item) => item.id === selected)) selected = undefined;
   selected ??= incidents[0]?.id;
-  const counts = [
-    ["Open incidents", summary.open],
-    ["Awaiting approval", summary.awaiting_approval],
-    ["Verified recoveries", summary.resolved],
-  ];
-  byId("stats").replaceChildren(...counts.map(([title, count]) => {
-    const stat = node("div", title, "stat");
-    stat.append(node("strong", count));
-    return stat;
-  }));
   byId("queue").replaceChildren(...incidents.map((item) => {
-    const button = node("button", item.pipeline, "queue-entry");
-    button.setAttribute("aria-current", item.id === selected);
-    button.append(node("small", "#" + item.id + " · " + label(item.status)));
-    button.onclick = () => run(async () => { selected = item.id; await refresh(); }, button);
-    return button;
+    const link = incidentEntry(item, incidentLink(currentPage, item.id, currentSection));
+    if (item.id === selected) link.setAttribute("aria-current", "true");
+    return link;
   }));
-  if (!incidents.length) byId("queue").append(node("p", "No incidents recorded.", "empty"));
+  if (!incidents.length) byId("queue").append(node("p",
+    approvals ? "No plans awaiting approval." : "No incidents recorded.", "empty"));
   const previous = byId("previous-incidents");
   const next = byId("next-incidents");
   previous.hidden = pageCursors.length === 1;
@@ -117,7 +197,7 @@ async function refresh() {
     return;
   }
   const incident = await api("/api/incidents/" + selected);
-  renderIncident(incident);
+  if (version === refreshVersion) renderIncident(incident);
 }
 
 function renderIncident(incident) {
@@ -161,8 +241,9 @@ function renderIncident(incident) {
         const cycle = action && ["approve", "reject", "execute"].includes(operation)
           ? "?cycle=" + action.cycle : "";
         await api("/api/incidents/" + incident.id + "/" + operation + cycle, "POST");
-        await refresh();
-        if (operation === "verify") await searchMemory();
+        if (currentPage === "approvals" && ["approve", "reject"].includes(operation)) {
+          await navigate(incidentLink("incidents", incident.id, "actions"));
+        } else await refresh();
       }, button);
       actions.append(button);
     }
@@ -198,7 +279,14 @@ function renderIncident(incident) {
       actions.append(sample);
     }
   }
-  if (actions.children.length) heading.append(actions);
+  const tabs = node("nav", undefined, "incident-nav");
+  tabs.setAttribute("aria-label", "Incident sections");
+  for (const [section, name] of Object.entries(sections)) {
+    const link = node("a", name);
+    link.href = incidentLink(currentPage, incident.id, section);
+    if (section === currentSection) link.setAttribute("aria-current", "page");
+    tabs.append(link);
+  }
   const hypotheses = incident.hypotheses.map((item) => [
     item.title, "Rule score " + item.score.toFixed(2) + " · Evidence " + item.evidence.join(", "),
   ]);
@@ -215,18 +303,25 @@ function renderIncident(incident) {
     "#" + entry.incident + " · " + entry.pipeline,
     entry.diagnosis + " · " + label(entry.action) + " · " + time(entry.resolved),
   ]);
-  byId("detail").replaceChildren(
-    heading,
-    panel("Root cause hypotheses", hypotheses, "No candidate hypotheses yet."),
-    ...(advisory ? [panel(advisory.stale ? "Advisory diagnosis (earlier snapshot)" : "Advisory diagnosis",
-      diagnoses, "No advisory hypotheses.")] : []),
-    panel("Downstream impact", incident.impact.map((value) => [value]), "No downstream lineage recorded."),
-    ...(related.length ? [panel("Similar verified recoveries", related, "")] : []),
-    panel("Evidence timeline", evidence, "No evidence recorded."),
-    panel("Audit history", incident.audit.map((entry) => [
+  const views = {
+    diagnosis: () => [
+      panel("Root cause hypotheses", hypotheses, "No candidate hypotheses yet."),
+      ...(advisory ? [panel(advisory.stale ? "Advisory diagnosis (earlier snapshot)" : "Advisory diagnosis",
+        diagnoses, "No advisory hypotheses.")] : []),
+      panel("Downstream impact", incident.impact.map((value) => [value]), "No downstream lineage recorded."),
+      ...(related.length ? [panel("Similar verified recoveries", related, "")] : []),
+    ],
+    evidence: () => [panel("Evidence timeline", evidence, "No evidence recorded.")],
+    actions: () => {
+      const controls = panel("Remediation", [], actions.children.length ? "" : "No operator actions available.");
+      if (actions.children.length) controls.replaceChildren(node("h3", "Remediation"), actions);
+      return [controls];
+    },
+    audit: () => [panel("Audit history", incident.audit.map((entry) => [
       entry.event, time(entry.timestamp) + " · " + entry.actor,
-    ]), "No audit entries."),
-  );
+    ]), "No audit entries.")],
+  };
+  byId("detail").replaceChildren(heading, tabs, ...views[currentSection]());
 }
 
 async function searchMemory() {
@@ -234,10 +329,10 @@ async function searchMemory() {
   const matches = await api("/api/memory?" + query);
   const results = byId("memory-results");
   results.replaceChildren(...matches.map((entry) => {
-    const button = node("button", entry.pipeline, "queue-entry");
-    button.append(node("small", entry.diagnosis));
-    button.onclick = () => run(async () => { selected = entry.incident; await refresh(); }, button);
-    return button;
+    const link = node("a", entry.pipeline, "queue-entry");
+    link.href = incidentLink("incidents", entry.incident, "diagnosis");
+    link.append(node("small", entry.diagnosis));
+    return link;
   }));
   if (!matches.length) results.append(node("p", "No matching recoveries.", "empty"));
 }
@@ -262,9 +357,9 @@ byId("signout").onclick = (event) => run(async () => {
   location.assign("/");
 }, event.currentTarget);
 byId("demo").onclick = (event) => run(async () => {
-  selected = (await api("/api/demo/incident", "POST")).incident_id;
+  const incident = (await api("/api/demo/incident", "POST")).incident_id;
   pageCursors = [null];
-  await refresh();
+  await navigate(incidentLink("incidents", incident, "diagnosis"));
 }, event.currentTarget);
 
 run(async () => {

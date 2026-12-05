@@ -451,9 +451,13 @@ def receive_lineage(event: LineageEvent, account: Identity):
 
 @app.get("/api/incidents")
 def incidents(account: Identity, response: Response, limit: Annotated[int, Query(ge=1, le=200)] = 100,
-              before: Annotated[int | None, Query(ge=1, le=9223372036854775807)] = None):
+              before: Annotated[int | None, Query(ge=1, le=9223372036854775807)] = None,
+              status: Literal["awaiting_approval"] | None = None):
     query = "SELECT id,pipeline,status,opened,updated FROM incidents WHERE tenant=?"
     parameters = [account["tenant"]]
+    if status is not None:
+        query += " AND status=?"
+        parameters.append(status)
     if before is not None:
         query += " AND id<?"
         parameters.append(before)
