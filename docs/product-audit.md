@@ -11,14 +11,18 @@ Sentinel addresses a specific operator problem. An alert may show Kafka lag with
 
 These controls contribute evidence for AUD-095, AUD-097, and AUD-107. The workbook statuses stay open pending the remaining scope described below.
 
+## Monitor-only follow-up implemented
+
+The [pilot overlay and competitive comparison](monitor-only-pilot.md) describe the new deployment mode, expected-source configuration, and audited manual closure. These changes are awaiting verification.
+
 ## Remaining risks and acceptance criteria
 
 | Priority | Risk | Evidence needed to close |
 |---|---|---|
-| High | Unregistered or silent sources can be missed. Telemetry shows sources after their first observation and uses a fixed freshness cutoff. One reporting resource can mask another silent resource from the same source. | Register expected sources and their reporting intervals, then verify that a source that never starts or becomes silent produces the intended operator signal without generating false alarms on naturally quiet workloads. |
-| High | The monitor-only incident lifecycle can show recovery observations while leaving an incident in investigation. | Define and verify an operator disposition for naturally recovered or false-positive incidents. Preserve the distinction between observed recovery and verification of an executed action in the incident and audit record. |
+| High | Expected readings can show missing and stale data in the dashboard. Alert delivery and source error classification are still open. | Configure and verify expected readings, then implement and validate unattended alert routing with the pilot operator. |
+| High | Monitor-only incidents can be closed by an operator with an audited outcome. | Verify manual closure, subsequent breach handling, and the distinction between closure and verified remediation. |
 | High | Diagnostic scores are rule rankings. Accuracy on representative incidents is unknown. | Compare ranked hypotheses and downstream impact with confirmed incidents on an operator-approved corpus, including failures with no recent deployment. |
-| High | Incident detail still reads full histories. Telemetry returns bounded pages but groups stored evidence when queried. The API limit is per worker. | Bound evidence, audit, and analysis reads while retaining correct verification. Test query plans and workload growth on PostgreSQL, and verify aggregate edge limits and end-to-end request deadlines on the chosen ingress. |
+| High | The dashboard pages evidence and audit history. Incident diagnosis still reads the full evidence timeline, and the compatibility API can return complete histories. Telemetry groups stored evidence when queried. The API limit is per worker. | Bound evidence, audit, and analysis reads while retaining correct verification. Test query plans and workload growth on PostgreSQL, and verify aggregate edge limits and end-to-end request deadlines on the chosen ingress. |
 | High | Production identity, backup recovery, notifications, and operating ownership have only been rehearsed or specified. | Exercise the actual identity provider, restore, alert routing, and escalation on the approved deployment. Obtain sign-off from its operator. |
 | High | Privacy handling and provider spend controls remain incomplete. | Verify authorized access, correction, export, deletion, and retention procedures. Reconcile optional AI usage and spend with provider billing and test alerts and emergency controls. |
 

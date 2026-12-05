@@ -50,15 +50,18 @@
         </aside>
         <section id="detail" class="detail" aria-label="Incident details"></section>
       </div>
-      <section id="telemetry" class="panel" aria-labelledby="telemetry-title" hidden>
-        <div class="section-head"><h2 id="telemetry-title">Observed sources</h2><button id="refresh-telemetry">Refresh</button></div>
-        <p class="empty">Observations older than 5 minutes are flagged. Sources that have never reported do not appear.</p>
-        <div id="telemetry-results" aria-live="polite"></div>
-        <nav class="actions" aria-label="Telemetry pages">
-          <button id="previous-telemetry" hidden>Previous</button>
-          <button id="next-telemetry" hidden>Next</button>
-        </nav>
-      </section>
+      <div id="telemetry" class="detail" hidden>
+        <div id="expected-sources"></div>
+        <section class="panel" aria-labelledby="telemetry-title">
+          <div class="section-head"><h2 id="telemetry-title">Observed sources</h2><button id="refresh-telemetry">Refresh</button></div>
+          <p class="empty">Observations older than 5 minutes are flagged. Sources that have never reported do not appear.</p>
+          <div id="telemetry-results" aria-live="polite"></div>
+          <nav class="actions" aria-label="Telemetry pages">
+            <button id="previous-telemetry" hidden>Previous</button>
+            <button id="next-telemetry" hidden>Next</button>
+          </nav>
+        </section>
+      </div>
       <section id="recoveries" class="panel" aria-label="Recovery history" hidden>
         <form id="memory-form">
           <label for="memory-query">Search verified recoveries</label>

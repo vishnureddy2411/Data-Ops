@@ -50,6 +50,7 @@ async def lifespan(_app):
 @asynccontextmanager
 async def runtime():
     browser_config()
+    expected_sources()
     with database(system=True) as db:
         if not db.postgres or os.getenv("SENTINEL_MIGRATE_ON_STARTUP", "1") == "1":
             db.migrate()
@@ -172,6 +173,39 @@ class LineageEvent(BaseModel):
     job: LineageEntity
     inputs: list[LineageEntity] = Field(default_factory=list, max_length=100)
     outputs: list[LineageEntity] = Field(default_factory=list, max_length=100)
+
+
+class ExpectedSource(BaseModel):
+    pipeline: Name
+    source: Literal["kafka", "flink", "kubernetes", "git", "iceberg"]
+    resource: Name
+    signal: Literal["consumer_lag", "backpressure", "checkpoint_failures", "freshness_delay"]
+    max_age_seconds: int = Field(ge=30, le=86400)
+
+
+class IncidentClosure(BaseModel):
+    outcome: Literal["recovered_externally", "false_positive"]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+
+
+def expected_sources():
+    configured = json.loads(os.getenv("SENTINEL_EXPECTED_SOURCES", "{}"))
+    if not isinstance(configured, dict):
+        raise ValueError("Expected sources must map tenant names to lists")
+    result = {}
+    for tenant, items in configured.items():
+        if not tenant or not isinstance(items, list) or len(items) > 100:
+            raise ValueError("Each tenant may register up to 100 expected sources")
+        entries = [ExpectedSource.model_validate(item) for item in items]
+        keys = {(entry.pipeline, entry.source, entry.resource, entry.signal) for entry in entries}
+        if len(keys) != len(entries):
+            raise ValueError("Expected sources must be unique within a tenant")
+        result[tenant] = entries
+    return result
+
+
+def monitor_only():
+    return os.getenv("SENTINEL_MONITOR_ONLY") == "1"
 
 
 def audit(db, tenant, incident, actor, event):
@@ -404,10 +438,37 @@ def count_incidents(db, tenant):
 @app.get("/api/incidents/summary")
 def incident_summary(account: Identity):
     with database(account["tenant"]) as db:
-        counts = count_incidents(db, account["tenant"])
+        tenant = account["tenant"]
+        counts = count_incidents(db, tenant)
+        verified = db.execute("SELECT COUNT(*) AS count FROM incident_memory WHERE tenant=?", (tenant,)).fetchone()
     resolved = counts.get("resolved", 0)
     return {"open": sum(counts.values()) - resolved, "awaiting_approval": counts.get("awaiting_approval", 0),
-            "resolved": resolved}
+            "resolved": verified["count"]}
+
+
+@app.get("/api/telemetry/expected")
+def expected_telemetry(account: Identity):
+    tenant = account["tenant"]
+    expected = expected_sources().get(tenant, [])
+    observed_at = datetime.now(UTC)
+    results = []
+    if expected:
+        with database(tenant) as db:
+            for entry in expected:
+                observation = db.execute(
+                    """SELECT timestamp FROM evidence WHERE tenant=? AND pipeline=? AND source=?
+                       AND resource=? AND signal=? ORDER BY timestamp DESC LIMIT 1""",
+                    (tenant, entry.pipeline, entry.source, entry.resource, entry.signal),
+                ).fetchone()
+                stamp = observation["timestamp"] if observation else None
+                if stamp is None:
+                    state = "missing"
+                elif observed_at - datetime.fromisoformat(stamp) > timedelta(seconds=entry.max_age_seconds):
+                    state = "stale"
+                else:
+                    state = "recent"
+                results.append({**entry.model_dump(), "last_observed": stamp, "state": state})
+    return results
 
 
 @app.get("/api/telemetry")
@@ -476,7 +537,11 @@ def receive_lineage(event: LineageEvent, account: Identity):
 def incidents(account: Identity, response: Response, limit: Annotated[int, Query(ge=1, le=200)] = 100,
               before: Annotated[int | None, Query(ge=1, le=9223372036854775807)] = None,
               status: Literal["awaiting_approval"] | None = None):
-    query = "SELECT id,pipeline,status,opened,updated FROM incidents WHERE tenant=?"
+    query = """SELECT id,pipeline,status,opened,updated,
+                      (status='resolved' AND NOT EXISTS (
+                          SELECT 1 FROM incident_memory m WHERE m.tenant=incidents.tenant AND m.incident=incidents.id
+                      )) AS manually_closed
+               FROM incidents WHERE tenant=?"""
     parameters = [account["tenant"]]
     if status is not None:
         query += " AND status=?"
@@ -488,11 +553,54 @@ def incidents(account: Identity, response: Response, limit: Annotated[int, Query
         rows = list(db.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit + 1)))
     if len(rows) > limit:
         response.headers["X-Next-Before"] = str(rows[limit - 1]["id"])
-    return [dict(row) for row in rows[:limit]]
+    return [{**dict(row), "manually_closed": bool(row["manually_closed"])} for row in rows[:limit]]
+
+
+@app.get("/api/incidents/{incident}/evidence")
+def incident_evidence(incident: int, account: Identity,
+                      limit: Annotated[int, Query(ge=1, le=100)] = 50,
+                      before_timestamp: Annotated[str | None, Query(max_length=40)] = None,
+                      before_event: Name | None = None):
+    if (before_timestamp is None) != (before_event is None):
+        raise HTTPException(400, "Both evidence cursor fields are required")
+    tenant = account["tenant"]
+    query = """SELECT event_id,timestamp,source,signal,resource,value,threshold FROM evidence
+               WHERE tenant=? AND incident=?"""
+    parameters = [tenant, incident]
+    if before_timestamp is not None:
+        query += " AND (timestamp,event_id) < (?,?)"
+        parameters.extend((before_timestamp, before_event))
+    with database(tenant) as db:
+        get_incident(db, tenant, incident)
+        rows = [dict(row) for row in db.execute(
+            query + " ORDER BY timestamp DESC,event_id DESC LIMIT ?", (*parameters, limit + 1))]
+    cursor = None
+    if len(rows) > limit:
+        last = rows[limit - 1]
+        cursor = {"before_timestamp": last["timestamp"], "before_event": last["event_id"]}
+    return {"items": rows[:limit], "next": cursor}
+
+
+@app.get("/api/incidents/{incident}/audit")
+def incident_audit(incident: int, account: Identity,
+                   limit: Annotated[int, Query(ge=1, le=100)] = 50,
+                   before: Annotated[int | None, Query(ge=1, le=9223372036854775807)] = None):
+    tenant = account["tenant"]
+    query = "SELECT sequence,timestamp,actor,event FROM audit WHERE tenant=? AND incident=?"
+    parameters = [tenant, incident]
+    if before is not None:
+        query += " AND sequence<?"
+        parameters.append(before)
+    with database(tenant) as db:
+        get_incident(db, tenant, incident)
+        rows = [dict(row) for row in db.execute(
+            query + " ORDER BY sequence DESC LIMIT ?", (*parameters, limit + 1))]
+    cursor = {"before": rows[limit - 1]["sequence"]} if len(rows) > limit else None
+    return {"items": rows[:limit], "next": cursor}
 
 
 @app.get("/api/incidents/{incident}")
-def detail(incident: int, account: Identity):
+def detail(incident: int, account: Identity, include_history: bool = True):
     tenant = account["tenant"]
     with database(tenant) as db:
         entry = dict(get_incident(db, tenant, incident))
@@ -504,7 +612,7 @@ def detail(incident: int, account: Identity):
             action["expected"] = json.loads(action["expected"])
         history = [dict(row) for row in db.execute(
             "SELECT timestamp,actor,event FROM audit WHERE tenant=? AND incident=? ORDER BY sequence",
-            (tenant, incident))]
+            (tenant, incident))] if include_history else []
         analysis = db.execute(
             "SELECT generated,snapshot_size,hypotheses FROM incident_analyses WHERE tenant=? AND incident=?",
             (tenant, incident),
@@ -517,7 +625,7 @@ def detail(incident: int, account: Identity):
         live_available = False
         restart_resources = []
         if (account["role"] == "operator" and entry["status"] == "investigating"
-                and os.getenv("SENTINEL_DEMO") != "1"):
+                and os.getenv("SENTINEL_DEMO") != "1" and not monitor_only()):
             try:
                 if candidates and candidates[0].get("target"):
                     live_available = target_for(tenant, entry["pipeline"], candidates[0]["target"]) is not None
@@ -528,7 +636,11 @@ def detail(incident: int, account: Identity):
                                      if target_for(tenant, entry["pipeline"], resource, restart=True)]
             except ValueError:
                 LOG.warning("Kubernetes remediation policy configuration is invalid")
-        return {**entry, "evidence": records, "hypotheses": candidates, "advisory": advisory,
+        manually_closed = entry["status"] == "resolved" and not (
+            actions and actions[0]["state"] == "verified"
+        )
+        return {**entry, "manually_closed": manually_closed, "evidence": records if include_history else [],
+                "hypotheses": candidates, "advisory": advisory,
                 "live_rollback_available": live_available, "flink_restart_resources": restart_resources,
                 "impact": impact(db, tenant, [event["resource"] for event in records
                                              if event["signal"] in HEALTH_SIGNALS]),
@@ -619,6 +731,8 @@ def rollback_plan(entry, records, live):
 @app.post("/api/incidents/{incident}/plan", dependencies=[Depends(limit_operator_actions)])
 def plan(incident: int, account: Identity, live: bool = False, restart_resource: Name | None = None):
     require(account, "operator")
+    if monitor_only():
+        raise HTTPException(403, "Remediation planning is disabled in monitor-only mode")
     if restart_resource and live:
         raise HTTPException(400, "Choose either a Kubernetes image rollback or a Flink restart")
     kind = ("flink_stateful_restart" if restart_resource else
@@ -645,10 +759,27 @@ def plan(incident: int, account: Identity, live: bool = False, restart_resource:
         return transition(db, account, entry, "awaiting_approval", f"Proposed {kind}")
 
 
+@app.post("/api/incidents/{incident}/close", dependencies=[Depends(limit_operator_actions)])
+def close_incident(incident: int, closure: IncidentClosure, account: Identity):
+    tenant = account["tenant"]
+    with database(tenant) as db:
+        db.lock(tenant)
+        entry = get_incident(db, tenant, incident)
+        if entry["status"] != "investigating":
+            raise HTTPException(409, "Only an investigating incident can be closed by an operator")
+        db.execute("UPDATE incidents SET status='resolved',updated=? WHERE tenant=? AND id=?",
+                   (now(), tenant, incident))
+        audit(db, tenant, incident, account["actor"],
+              f"Operator closed incident ({closure.outcome.replace('_', ' ')}): {closure.reason}")
+        return {"status": "resolved", "manually_closed": True}
+
+
 @app.post("/api/incidents/{incident}/{operation}", dependencies=[Depends(limit_operator_actions)])
 def operate(incident: int, operation: Literal["approve", "reject", "execute", "verify"], account: Identity,
             cycle: Annotated[int | None, Query(ge=1)] = None):
     require(account, "operator")
+    if monitor_only() and operation in {"approve", "execute"}:
+        raise HTTPException(403, "Remediation approval and execution are disabled in monitor-only mode")
     tenant = account["tenant"]
     with database(tenant) as db:
         db.lock(tenant)
@@ -857,6 +988,6 @@ def demo(scenario: Literal["incident", "recovery"], account: Identity):
 
 @app.get("/api/config")
 def config():
-    return {"demo": os.getenv("SENTINEL_DEMO") == "1",
+    return {"demo": os.getenv("SENTINEL_DEMO") == "1", "monitor_only": monitor_only(),
             "sso": browser_config() is not None,
             "reasoning": bool(os.getenv("SENTINEL_REASONING_KEY") and os.getenv("SENTINEL_REASONING_MODEL"))}

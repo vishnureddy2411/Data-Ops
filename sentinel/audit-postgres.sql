@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS audit (
     event TEXT NOT NULL,
     FOREIGN KEY (tenant,incident) REFERENCES incidents(tenant,id)
 );
+CREATE INDEX IF NOT EXISTS incident_audit_sequence ON audit(tenant,incident,sequence);
 CREATE OR REPLACE FUNCTION sentinel_prevent_audit_mutation() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN

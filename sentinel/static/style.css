@@ -92,3 +92,14 @@ input { min-width: 0; padding: 10px; background: var(--panel); color: var(--text
 .telemetry-table th, .telemetry-table td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); }
 .telemetry-table th { color: var(--muted); }
 .telemetry-table td { overflow-wrap: anywhere; }
+
+select, textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid #a9b9d1;
+  border-radius: 7px;
+  padding: 10px;
+  width: 100%;
+}
+textarea { resize: vertical; min-height: 5em; }
