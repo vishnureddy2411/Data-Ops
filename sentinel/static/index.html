@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#10141d">
+<meta name="theme-color" content="#15243d">
 <title>DataOps Sentinel</title>
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/app.js" defer></script>
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="/"><span class="mark" aria-hidden="true">◈</span> DataOps <strong>Sentinel</strong></a>
+  <a class="brand" href="#overview"><span class="mark" aria-hidden="true">◈</span> DataOps <strong>Sentinel</strong></a>
   <div class="top-right"><a href="/docs">API docs ↗</a><button id="signout" hidden>Sign out</button></div>
 </header>
 <main>
@@ -22,24 +22,40 @@
     </form>
   </section>
   <section id="workspace" hidden>
-    <div class="intro">
-      <div><div class="eyebrow" id="tenant"></div><h1>Incident command</h1>
-      <p>Monitor streaming failures and verify pipeline recovery.</p></div>
-      <button id="demo" class="primary" hidden>+ Run sample incident</button>
-    </div>
-    <div class="stats" id="stats"></div>
-    <div class="layout">
-      <aside class="panel queue"><div class="section-head"><h2>Incident queue</h2><button id="refresh">Refresh</button></div><div id="queue"></div>
-      <nav class="actions" aria-label="Incident pages"><button id="previous-incidents" hidden>Newer incidents</button><button id="next-incidents" hidden>Older incidents</button></nav>
-      <div class="memory"><h2>Incident memory</h2>
+    <nav class="side" aria-label="Workspace">
+      <a href="#overview">Overview</a>
+      <a href="#incidents">Incidents</a>
+      <a href="#approvals">Approvals</a>
+      <a href="#recoveries">Recovery history</a>
+    </nav>
+    <div class="content">
+      <div class="intro">
+        <div><div class="eyebrow" id="tenant"></div><h1 id="page-title" tabindex="-1">Overview</h1>
+        <p id="page-description"></p></div>
+        <button id="demo" class="primary" hidden>Run sample incident</button>
+      </div>
+      <section id="overview" hidden>
+        <div class="stats" id="stats"></div>
+        <section class="panel" aria-labelledby="recent-title">
+          <div class="section-head"><h2 id="recent-title">Recent incidents</h2><a class="text-link" href="#incidents">View incident queue →</a></div>
+          <div id="recent"></div>
+        </section>
+      </section>
+      <div class="layout" id="incident-workspace" hidden>
+        <aside class="panel queue">
+          <div class="section-head"><h2 id="queue-title">Incident queue</h2><button id="refresh">Refresh</button></div>
+          <div id="queue"></div>
+          <nav class="actions" aria-label="Incident pages"><button id="previous-incidents" hidden>Newer incidents</button><button id="next-incidents" hidden>Older incidents</button></nav>
+        </aside>
+        <section id="detail" class="detail" aria-label="Incident details"></section>
+      </div>
+      <section id="recoveries" class="panel" aria-label="Recovery history" hidden>
         <form id="memory-form">
           <label for="memory-query">Search verified recoveries</label>
-          <input id="memory-query" type="search" maxlength="200">
-          <button>Search</button>
+          <div class="search-controls"><input id="memory-query" type="search" maxlength="200"><button class="primary">Search</button></div>
         </form>
         <div id="memory-results"></div>
-      </div></aside>
-      <section id="detail" class="detail" aria-label="Incident details"></section>
+      </section>
     </div>
   </section>
   <p id="notice" role="status" hidden></p>
