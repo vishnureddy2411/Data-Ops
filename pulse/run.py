@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Event
 from urllib.error import URLError
 
-from confluent_kafka import Consumer, Producer
+from confluent_kafka import Consumer, KafkaException, Producer
 from scripts.staging_pipeline import BROKER, FLINK, wait_until
 from scripts.wikimedia_live import read_feed
 from sentinel.collector import Flink, Kafka, Monitor, request_json
@@ -88,6 +88,17 @@ def snapshot(path):
         consumer.close()
 
 
+def output_age(path, observed, last_output):
+    """Keep measuring freshness while the projection is empty or unavailable."""
+    try:
+        minutes = json.loads(path.read_text())["minutes"]
+        if minutes:
+            last_output = max(last_output, min(observed, minutes[-1]["minute_epoch"] + 59))
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        LOG.warning("No readable public snapshot")
+    return last_output, max(0, observed - last_output)
+
+
 def monitor(path):
     url = os.environ["PULSE_SENTINEL_URL"]
     token = os.environ["PULSE_COLLECTOR_TOKEN"]
@@ -107,22 +118,26 @@ def monitor(path):
         "inputs": [{"namespace": "kafka", "name": INPUT}],
         "outputs": [{"namespace": "kafka", "name": OUTPUT}],
     })
+    request_json(url + "/api/lineage", token, {
+        "job": {"namespace": "web", "name": PIPELINE},
+        "inputs": [{"namespace": "kafka", "name": OUTPUT}],
+        "outputs": [],
+    })
+    last_output = time.time()
     while True:
         observed = datetime.now(UTC)
         for source in (kafka, flink):
             try:
                 for signal in source.poll(observed):
                     request_json(url + "/api/evidence", token, signal)
-            except (URLError, RuntimeError, ValueError, TimeoutError, KeyError):
+            except (KafkaException, URLError, RuntimeError, ValueError, TimeoutError, KeyError):
                 LOG.warning("Could not read or submit telemetry for %s", source.resource)
+        last_output, age = output_age(path, observed.timestamp(), last_output)
         try:
-            minutes = json.loads(path.read_text())["minutes"]
-            if minutes:
-                age = max(0, observed.timestamp() - minutes[-1]["minute_epoch"] - 59)
-                request_json(url + "/api/evidence", token,
-                             freshness.signal("kafka", "freshness_delay", 120, age, observed))
-        except (OSError, ValueError, KeyError):
-            LOG.warning("No readable public snapshot")
+            request_json(url + "/api/evidence", token,
+                         freshness.signal("kafka", "freshness_delay", 120, age, observed))
+        except (URLError, TimeoutError, ValueError):
+            LOG.warning("Could not submit dashboard freshness telemetry")
         time.sleep(10)
 
 
