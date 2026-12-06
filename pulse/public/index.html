@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wikipedia Edit Pulse</title>
+<link rel="stylesheet" href="pulse.css">
+<script src="pulse.js" defer></script>
+</head>
+<body>
+<header><span>EDIT PULSE</span><p id="status" role="status">Connecting to the feed</p></header>
+<main>
+<h1>Wikipedia Edit Pulse</h1>
+<p>Live, minute-by-minute editing activity on English Wikipedia.</p>
+<section class="metrics" aria-label="Last 30 minutes">
+<div><span>Edits · last 30 min</span><strong id="count">—</strong></div>
+<div><span>Bytes added</span><strong id="added">—</strong></div>
+<div><span>Bytes removed</span><strong id="removed">—</strong></div>
+</section>
+<section class="panel">
+<h2>Edits per minute</h2>
+<p id="updated">Waiting for the first summary.</p>
+<div id="bars" aria-hidden="true"></div>
+<details><summary>View minute-by-minute data</summary><table>
+<thead><tr><th>Minute (UTC)</th><th>Edits</th><th>Added</th><th>Removed</th></tr></thead>
+<tbody id="rows"></tbody>
+</table></details>
+</section>
+<footer>Independent project. Source <a href="https://wikitech.wikimedia.org/wiki/Event_Platform/EventStreams_HTTP_Service">Wikimedia EventStreams</a>.</footer>
+</main>
+</body>
+</html>
