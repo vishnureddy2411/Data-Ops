@@ -74,3 +74,9 @@ CREATE TABLE IF NOT EXISTS request_rate (
     period BIGINT NOT NULL, requests INTEGER NOT NULL CHECK (requests > 0),
     PRIMARY KEY (tenant,actor,bucket)
 );
+
+CREATE TABLE IF NOT EXISTS incident_redactions (
+    tenant TEXT NOT NULL, incident INTEGER NOT NULL, redacted_at TEXT NOT NULL,
+    PRIMARY KEY (tenant,incident),
+    FOREIGN KEY (tenant,incident) REFERENCES incidents(tenant,id)
+);

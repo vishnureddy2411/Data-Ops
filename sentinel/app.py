@@ -63,11 +63,21 @@ async def runtime():
             """SELECT i.*, a.kind FROM incidents i JOIN actions a
                ON a.tenant=i.tenant AND a.incident=i.id AND a.cycle=i.cycle
                WHERE i.status='resolved' AND a.state='verified'
+                 AND NOT EXISTS (SELECT 1 FROM incident_redactions r
+                                 WHERE r.tenant=i.tenant AND r.incident=i.id)
                  AND NOT EXISTS (SELECT 1 FROM incident_memory m
-                                 WHERE m.tenant=i.tenant AND m.incident=i.id)"""
+                                 WHERE m.tenant=i.tenant AND m.incident=i.id) ORDER BY i.tenant,i.id"""
         ).fetchall()
         for incident in completed:
-            remember(db, incident, incident["kind"], incident["updated"])
+            key = (incident["tenant"], incident["id"])
+            if db.postgres:
+                db.lock(key[0])
+            if not db.execute(
+                """SELECT 1 FROM incident_redactions WHERE tenant=? AND incident=?
+                   UNION ALL SELECT 1 FROM incident_memory WHERE tenant=? AND incident=?""",
+                (*key, *key),
+            ).fetchone():
+                remember(db, incident, incident["kind"], incident["updated"])
     interval = int(os.getenv("SENTINEL_VERIFY_POLL_SECONDS", "0"))
     minimum = int(os.getenv("SENTINEL_VERIFY_MIN_SECONDS", "0"))
     deadline = int(os.getenv("SENTINEL_VERIFY_TIMEOUT_SECONDS", "0"))
@@ -418,10 +428,16 @@ def index_memory(account: Identity):
     vectors = memory_embedding(texts, account)
     with database(tenant) as db:
         db.lock(tenant)
-        db.executemany("INSERT INTO memory_vectors VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
-                       [(tenant, row["incident"], model, json.dumps(vector))
-                        for row, vector in zip(records, vectors, strict=True)])
-    return {"indexed": len(vectors)}
+        indexed = 0
+        for row, vector in zip(records, vectors, strict=True):
+            incident = row["incident"]
+            indexed += db.execute(
+                """INSERT INTO memory_vectors
+                   SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM incident_memory WHERE tenant=? AND incident=?)
+                   ON CONFLICT DO NOTHING""",
+                (tenant, incident, model, json.dumps(vector), tenant, incident),
+            ).rowcount
+    return {"indexed": indexed}
 
 
 @app.get("/api/memory/semantic")
@@ -479,7 +495,11 @@ def incident_summary(account: Identity):
     with database(account["tenant"]) as db:
         tenant = account["tenant"]
         counts = count_incidents(db, tenant)
-        verified = db.execute("SELECT COUNT(*) AS count FROM incident_memory WHERE tenant=?", (tenant,)).fetchone()
+        verified = db.execute(
+            """SELECT COUNT(*) AS count FROM incidents i JOIN actions a
+               ON a.tenant=i.tenant AND a.incident=i.id AND a.cycle=i.cycle
+               WHERE i.tenant=? AND i.status='resolved' AND a.state='verified'""", (tenant,),
+        ).fetchone()
     resolved = counts.get("resolved", 0)
     return {"open": sum(counts.values()) - resolved, "awaiting_approval": counts.get("awaiting_approval", 0),
             "resolved": verified["count"]}
@@ -578,7 +598,8 @@ def incidents(account: Identity, response: Response, limit: Annotated[int, Query
               status: Literal["awaiting_approval"] | None = None):
     query = """SELECT id,pipeline,status,opened,updated,
                       (status='resolved' AND NOT EXISTS (
-                          SELECT 1 FROM incident_memory m WHERE m.tenant=incidents.tenant AND m.incident=incidents.id
+                          SELECT 1 FROM actions a WHERE a.tenant=incidents.tenant AND a.incident=incidents.id
+                            AND a.cycle=incidents.cycle AND a.state='verified'
                       )) AS manually_closed
                FROM incidents WHERE tenant=?"""
     parameters = [account["tenant"]]
@@ -708,6 +729,9 @@ def generate_analysis(incident: int, account: Identity):
     tenant = account["tenant"]
     with database(tenant) as db:
         get_incident(db, tenant, incident)
+        if db.execute("SELECT 1 FROM incident_redactions WHERE tenant=? AND incident=?",
+                      (tenant, incident)).fetchone():
+            raise HTTPException(409, "Incident payload was redacted")
         evidence = timeline(db, tenant, incident)
     reserve(account)
     try:
@@ -717,6 +741,9 @@ def generate_analysis(incident: int, account: Identity):
     generated = now()
     with database(tenant) as db:
         db.lock(tenant)
+        if db.execute("SELECT 1 FROM incident_redactions WHERE tenant=? AND incident=?",
+                      (tenant, incident)).fetchone():
+            raise HTTPException(409, "Incident payload was redacted")
         if timeline(db, tenant, incident) != evidence:
             raise HTTPException(409, "Evidence changed during analysis. Retry against the latest timeline.")
         db.execute(
