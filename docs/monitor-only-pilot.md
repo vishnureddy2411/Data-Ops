@@ -19,3 +19,19 @@ An operator can close an **Investigating** incident as **Recovered outside Senti
 ## Evidence to collect when testing resumes
 
 Agree on alert and downstream freshness thresholds with the pipeline owner. Use the operator's dashboard or incident log as a reference. For each reference incident, record its start, Sentinel's detection time, the signals and assets it identified, and the operator's outcome. Count missed incidents against the reference and false positives against Sentinel's detections. Report the total observation window and incident count with the results. A quiet window is evidence about routine operation and alert volume. Live detection and recovery need an observed incident or an approved rehearsal.
+
+## Private first release
+
+Use [deploy/private](../deploy/private) for the first Edit Pulse release. The
+overlay keeps Sentinel monitor-only and removes the public Ingress. The Service
+is reachable inside the cluster. For interactive access, an authorized operator
+can forward the Service to loopback from an authenticated Kubernetes session.
+The public Edit Pulse dashboard is a separate workload.
+
+Before applying, use a deployment-specific overlay to pin the verified image
+digest and provision the runtime Secret and PostgreSQL connection with
+certificate verification. Apply the schema migration first. Run server-side
+preflight, then verify authenticated access, Slack receipt, a restore into an
+isolated PostgreSQL database, and recovery after restarting an application pod.
+Use the approved Azure spending limit and retain the shutdown schedule for
+time-boxed trials.
