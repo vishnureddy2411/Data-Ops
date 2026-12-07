@@ -253,6 +253,25 @@ class Workflow(IncidentFixture):
                                  list(reversed(full[section])))
                 self.assertEqual(self.client.get(route, headers={"Authorization": "Bearer other"}).status_code, 404)
 
+    def test_large_incident_requires_paging_and_keeps_compact_diagnosis(self):
+        original = self.client.get(self.incident).json()
+        identity = int(self.incident.rsplit("/", 1)[1])
+        stamp = datetime.now(UTC).isoformat(timespec="microseconds")
+        with database("sandbox") as db:
+            db.executemany("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?)", [
+                ("sandbox", f"long-history-{index:04}", identity, original["pipeline"], stamp,
+                 "flink", "backpressure", "flink/payments-enrichment", 0.1, 0.65)
+                for index in range(1000)
+            ])
+        legacy = self.client.get(self.incident)
+        self.assertEqual(legacy.status_code, 409)
+        self.assertIn("include_history=false", legacy.json()["detail"])
+        compact = self.client.get(self.incident + "?include_history=false").json()
+        self.assertEqual(compact["hypotheses"], original["hypotheses"])
+        self.assertEqual(compact["impact"], original["impact"])
+        self.assertEqual(compact["evidence"], [])
+        self.assertEqual(len(self.client.get(self.incident + "/evidence").json()["items"]), 50)
+
     def test_rate_limit_resets_and_covers_operator_routes(self):
         with patch.dict(os.environ, {"SENTINEL_ACTION_PER_MINUTE": "1"}), \
                 patch("sentinel.rate_limit.time") as clock:

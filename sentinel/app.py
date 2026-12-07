@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
+from psycopg.errors import QueryCanceled
 from psycopg_pool import PoolTimeout, TooManyRequests
 from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, field_validator
 
@@ -26,13 +27,14 @@ from .notifications import configured_webhooks, queue as queue_notification, wor
 from .oidc import verified_account
 from .rate_limit import take
 from .reasoning import analyze
-from .storage import database, server_pool
+from .storage import database, server_pool, statement_timeout_ms
 
 ROOT = Path(__file__).parent
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 HEALTH_SIGNALS = {"consumer_lag", "backpressure", "checkpoint_failures", "freshness_delay"}
 VERIFY_SIGNALS = {"consumer_lag", "backpressure", "checkpoint_failures"}
 CONTEXT_WINDOW = timedelta(minutes=5)
+INLINE_HISTORY_LIMIT = 1000
 LOG = logging.getLogger(__name__)
 
 
@@ -51,6 +53,7 @@ async def lifespan(_app):
 async def runtime():
     browser_config()
     expected_sources()
+    statement_timeout_ms()
     with database(system=True) as db:
         if not db.postgres or os.getenv("SENTINEL_MIGRATE_ON_STARTUP", "1") == "1":
             db.migrate()
@@ -92,6 +95,7 @@ app.include_router(browser_auth)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
+@app.exception_handler(QueryCanceled)
 @app.exception_handler(PoolTimeout)
 @app.exception_handler(TooManyRequests)
 async def database_busy(_request, _error):
@@ -259,10 +263,45 @@ def ingest(db, account, item):
     return incident
 
 
-def timeline(db, tenant, incident):
+def timeline(db, tenant, incident, *, limit=None):
+    query = """SELECT event_id,timestamp,source,signal,resource,value,threshold FROM evidence
+               WHERE tenant=? AND incident=? ORDER BY timestamp,event_id"""
     return [dict(row) for row in db.execute(
-        """SELECT event_id,timestamp,source,signal,resource,value,threshold FROM evidence
-           WHERE tenant=? AND incident=? ORDER BY timestamp,event_id""", (tenant, incident))]
+        query + " LIMIT ?" if limit is not None else query,
+        (tenant, incident, limit) if limit is not None else (tenant, incident),
+    )]
+
+
+def detail_evidence(db, tenant, incident):
+    signals = tuple(sorted(HEALTH_SIGNALS))
+    placeholders = ",".join("?" for _ in signals)
+    key = (tenant, incident)
+    predicate = f"WHERE tenant=? AND incident=? AND signal IN ({placeholders})"
+    params = (*key, *signals)
+    columns = "event_id,timestamp,source,signal,resource,value,threshold"
+    breaches = [dict(row) for row in db.execute(
+        f"SELECT {columns} FROM evidence {predicate} AND value>threshold ORDER BY timestamp,event_id LIMIT 4",
+        params,
+    )]
+    if breaches:
+        onset = datetime.fromisoformat(breaches[0]["timestamp"])
+        deployment = db.execute(
+            f"""SELECT {columns} FROM evidence WHERE tenant=? AND incident=?
+                AND signal='deployment' AND timestamp>=? AND timestamp<=?
+                ORDER BY timestamp DESC,event_id DESC LIMIT 1""",
+            (*key, (onset - CONTEXT_WINDOW).isoformat(timespec="microseconds"), breaches[0]["timestamp"]),
+        ).fetchone()
+        if deployment:
+            breaches.insert(0, dict(deployment))
+    health = db.execute(
+        f"""SELECT source,signal,resource,MAX(CASE WHEN value>threshold THEN 1 ELSE 0 END) AS breached
+            FROM evidence {predicate} GROUP BY source,signal,resource""",
+        params,
+    )
+    return breaches, [
+        {**dict(row), "value": row["breached"], "threshold": 0}
+        for row in health
+    ]
 
 
 def hypotheses(records):
@@ -604,15 +643,22 @@ def detail(incident: int, account: Identity, include_history: bool = True):
     tenant = account["tenant"]
     with database(tenant) as db:
         entry = dict(get_incident(db, tenant, incident))
-        records = timeline(db, tenant, incident)
+        if include_history:
+            records = timeline(db, tenant, incident, limit=INLINE_HISTORY_LIMIT + 1)
+            health = records
+        else:
+            records, health = detail_evidence(db, tenant, incident)
         actions = [dict(row) for row in db.execute(
             """SELECT kind,state,actor,executed,expected,cycle FROM actions
-               WHERE tenant=? AND incident=? ORDER BY cycle DESC""", (tenant, incident))]
+               WHERE tenant=? AND incident=? ORDER BY cycle DESC LIMIT ?""",
+            (tenant, incident, INLINE_HISTORY_LIMIT + 1 if include_history else 1))]
         for action in actions:
             action["expected"] = json.loads(action["expected"])
         history = [dict(row) for row in db.execute(
-            "SELECT timestamp,actor,event FROM audit WHERE tenant=? AND incident=? ORDER BY sequence",
-            (tenant, incident))] if include_history else []
+            "SELECT timestamp,actor,event FROM audit WHERE tenant=? AND incident=? ORDER BY sequence LIMIT ?",
+            (tenant, incident, INLINE_HISTORY_LIMIT + 1))] if include_history else []
+        if include_history and max(len(records), len(actions), len(history)) > INLINE_HISTORY_LIMIT:
+            raise HTTPException(409, "Incident history is too large. Request include_history=false and use the paged evidence and audit endpoints.")
         analysis = db.execute(
             "SELECT generated,snapshot_size,hypotheses FROM incident_analyses WHERE tenant=? AND incident=?",
             (tenant, incident),
@@ -620,7 +666,11 @@ def detail(incident: int, account: Identity, include_history: bool = True):
         advisory = dict(analysis) if analysis else None
         if advisory:
             advisory["hypotheses"] = json.loads(advisory["hypotheses"])
-            advisory["stale"] = advisory["snapshot_size"] != len(records)
+            count = len(records) if include_history else db.execute(
+                "SELECT COUNT(*) AS count FROM evidence WHERE tenant=? AND incident=?",
+                (tenant, incident),
+            ).fetchone()["count"]
+            advisory["stale"] = advisory["snapshot_size"] != count
         candidates = hypotheses(records)
         live_available = False
         restart_resources = []
@@ -629,7 +679,7 @@ def detail(incident: int, account: Identity, include_history: bool = True):
             try:
                 if candidates and candidates[0].get("target"):
                     live_available = target_for(tenant, entry["pipeline"], candidates[0]["target"]) is not None
-                breached_flink = {row["resource"] for row in records if row["source"] == "flink"
+                breached_flink = {row["resource"] for row in health if row["source"] == "flink"
                                   and row["signal"] in {"backpressure", "checkpoint_failures"}
                                   and row["value"] > row["threshold"]}
                 restart_resources = [resource for resource in sorted(breached_flink)
@@ -642,10 +692,10 @@ def detail(incident: int, account: Identity, include_history: bool = True):
         return {**entry, "manually_closed": manually_closed, "evidence": records if include_history else [],
                 "hypotheses": candidates, "advisory": advisory,
                 "live_rollback_available": live_available, "flink_restart_resources": restart_resources,
-                "impact": impact(db, tenant, [event["resource"] for event in records
+                "impact": impact(db, tenant, [event["resource"] for event in health
                                              if event["signal"] in HEALTH_SIGNALS]),
                 "actions": actions, "audit": history,
-                "related_recoveries": related_recoveries(db, tenant, incident, records)}
+                "related_recoveries": related_recoveries(db, tenant, incident, health)}
 
 
 @app.post("/api/incidents/{incident}/analyze")
