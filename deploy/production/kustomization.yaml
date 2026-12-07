@@ -17,3 +17,8 @@ patches:
         value:
           name: SENTINEL_MIGRATE_ON_STARTUP
           value: "0"
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: SENTINEL_DB_STATEMENT_TIMEOUT_MS
+          value: "15000"

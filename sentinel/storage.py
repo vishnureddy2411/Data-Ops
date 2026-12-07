@@ -119,6 +119,13 @@ def postgres_connection(url):
             yield connection
 
 
+def statement_timeout_ms():
+    timeout = int(os.getenv("SENTINEL_DB_STATEMENT_TIMEOUT_MS", "0"))
+    if not 0 <= timeout <= 300_000:
+        raise ValueError("SENTINEL_DB_STATEMENT_TIMEOUT_MS must be between 0 and 300000")
+    return timeout
+
+
 @contextmanager
 def database(tenant=None, *, system=False):
     url = os.getenv("SENTINEL_DATABASE_URL")
@@ -127,6 +134,8 @@ def database(tenant=None, *, system=False):
             connection.execute("SELECT set_config('sentinel.tenant', %s, true), "
                                "set_config('sentinel.system', %s, true)",
                                (tenant or "", "on" if system else "off"))
+            if not system and (timeout := statement_timeout_ms()):
+                connection.execute("SELECT set_config('statement_timeout', %s, true)", (str(timeout),))
             yield Database(connection, True)
         return
 

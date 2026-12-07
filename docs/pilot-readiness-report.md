@@ -27,3 +27,11 @@ All 230 original items remain accounted for. The [readiness workbook](DataOps-Se
 - Collect longer-run availability, resource use, alert delivery, backup restore, and actual visitor evidence. The current site is a single-VM pilot and has a finite operating window.
 
 The optional [partner invitation](https://github.com/vishnureddy2411/Data-Ops/issues/15) remains available for independent validation. It is not a dependency for the work listed above.
+
+## Release hardening under verification
+
+The release candidate uses Ubuntu 24.04 LTS with Python 3.12 and an explicit non-root UID. Compare the CI image scan with the earlier Debian-based scan before updating security checklist results.
+
+Incident detail includes full inline evidence, action and audit histories only up to 1,000 entries per collection. Larger incidents return a 409 with directions to use compact detail and the paged evidence and audit endpoints. Compact diagnosis queries select the earliest breaches and matching deployment context without loading every raw observation. Analysis and recovery verification still use the full timeline.
+
+The production Kubernetes overlay configures a 15-second PostgreSQL statement deadline for tenant transactions. This does not replace the ingress request deadline or provide a cluster-wide concurrency limit. Backup, alert routing, retention and privacy procedures must still be verified on the deployment.
