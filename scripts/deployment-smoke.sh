@@ -76,7 +76,14 @@ BEGIN
 END $$;
 SQL
 echo "Verified runtime database identity cannot create schema objects or assume migration identity"
-kubectl -n "$namespace" apply -k deploy/k8s
+# Use the private release manifest with the image loaded into the CI cluster.
+private_manifest="$(kubectl kustomize deploy/private)"
+image_placeholder="registry.example.invalid/dataops/sentinel@sha256:$(printf '%064d' 0)"
+[[ "$private_manifest" == *"$image_placeholder"* ]]
+printf '%s\n' "${private_manifest//"$image_placeholder"/dataops-sentinel:0.4.0}" |
+  kubectl -n "$namespace" apply -f -
+test -z "$(kubectl -n "$namespace" get ingress -o name)"
+test "$(kubectl -n "$namespace" get service dataops-sentinel -o jsonpath='{.spec.type}')" = ClusterIP
 kubectl -n "$namespace" rollout status deployment/dataops-sentinel --timeout=180s
 label=app.kubernetes.io/name=dataops-sentinel
 mapfile -t initial < <(kubectl -n "$namespace" get pods -l "$label" -o name | sort)
@@ -105,7 +112,7 @@ done
   "${pg[@]}" pg_restore -U postgres -d sentinel_restore --exit-on-error
 rows="$("${pg[@]}" psql -XAt -U postgres -d sentinel_restore -v ON_ERROR_STOP=1 \
   -c "SELECT count(*) FROM audit JOIN incidents ON audit.tenant=incidents.tenant AND audit.incident=incidents.id WHERE incidents.pipeline='staging-failover'")"
-test "$rows" -ge 2
+test "$rows" -ge 1
 
 # Start the same application against the isolated restored database and verify
 # its public API using the restricted application role.
@@ -135,7 +142,7 @@ test "$rows" -ge 2
   export SENTINEL_DATABASE_URL="postgresql://sentinel_app:$db_app@127.0.0.1:15432/sentinel_restore"
   export SENTINEL_ACCOUNTS="$accounts"
   export SENTINEL_MIGRATE_ON_STARTUP=0
-  export SENTINEL_DEMO=0 SENTINEL_VERIFY_POLL_SECONDS=0 SENTINEL_SLACK_WEBHOOKS=""
+  export SENTINEL_DEMO=0 SENTINEL_MONITOR_ONLY=1 SENTINEL_VERIFY_POLL_SECONDS=0 SENTINEL_SLACK_WEBHOOKS=""
   export SENTINEL_PROBE_URL=http://127.0.0.1:13104
   python -m uvicorn sentinel.app:app --host 127.0.0.1 --port 13104 >"$work_dir/api.log" 2>&1 &
   restored_api=$!

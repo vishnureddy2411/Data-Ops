@@ -24,6 +24,9 @@ def request(path, actor="operator", method="GET", payload=None, expected=200):
         return json.load(error)
 
 
+config = request("/api/config")
+assert config["monitor_only"] and not config["demo"]
+
 if sys.argv[1] == "create":
     assert request("/ready")["status"] == "ready"
     observed = datetime.now(UTC)
@@ -36,14 +39,15 @@ if sys.argv[1] == "create":
         **common, "source": "kafka", "signal": "consumer_lag", "value": 3,
         "event_id": "staging-lag", "timestamp": observed.isoformat(),
     })["incident_id"]
-    assert request(f"/api/incidents/{incident}/plan", method="POST")["status"] == "awaiting_approval"
+    request(f"/api/incidents/{incident}/plan", method="POST", expected=403)
+    request(f"/api/incidents/{incident}/execute", method="POST", expected=403)
     print(incident)
 else:
     incident = sys.argv[2]
     route = f"/api/incidents/{incident}"
     record = request(route, actor="viewer")
     assert record["pipeline"] == "staging-failover"
-    assert record["status"] == "awaiting_approval"
-    assert len(record["evidence"]) == 2 and len(record["audit"]) == 2
+    assert record["status"] == "investigating" and record["actions"] == []
+    assert len(record["evidence"]) == 2 and len(record["audit"]) == 1
     request(route, actor="other", expected=404)
     request(route + "/approve", actor="viewer", method="POST", expected=403)
