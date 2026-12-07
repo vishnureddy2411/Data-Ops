@@ -14,6 +14,7 @@ ROOT = Path(__file__).parent
 TENANT_TABLES = (
     "incidents", "evidence", "lineage", "actions", "audit", "incident_analyses",
     "incident_memory", "notification_outbox", "memory_vectors", "action_requests", "ai_request_budget", "request_rate",
+    "incident_redactions",
 )
 
 
