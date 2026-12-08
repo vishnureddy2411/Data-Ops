@@ -21,6 +21,32 @@ The self-operated public pilot can run within the approved Azure window. General
 - **Live Slack delivery.** A labeled telemetry event sent to the deployed Sentinel API opened test incident #2. The notification outbox recorded successful delivery and the matching message appeared in the private `#sentinel-test` channel at 12:58 p.m. Eastern. The webhook was transferred as an Azure protected Run Command parameter and stored in a root-only environment file read by the Sentinel service. This test used the investigation notification for one incident.
 - **Production decision.** The single-VM monitor-only pilot passed these spot checks. General launch still needs verification on a production deployment with its registry image digest, TLS ingress and PostgreSQL configured. Prove backup restoration for that deployment, validate availability and alert routing against its operating targets, and close or explicitly accept the remaining high findings. A third-party pipeline is optional for these checks.
 
+## Private PostgreSQL deployment on Azure
+
+The time-boxed deployment on the existing Sweden Central VM used source commit
+`60a43b41133cc52c6ddd5d262ba5943b921429d4` from a successful main workflow and
+ran the resulting container by its local immutable image ID
+`sha256:92facd5cc1bd6bd32700e89c49c77ba3620fc9663e2d9840c6bf40614d04c965`.
+PostgreSQL 16 ran by its pulled image digest. It had no host-published port.
+Sentinel's host listener was bound to loopback, and the database connection
+used certificate and hostname verification. Application and schema migration
+used separate database roles.
+
+- Unauthenticated incident access returned 401. An authenticated viewer could
+  read the test incident, a different tenant received 404, and monitor-only
+  mode blocked remediation.
+- A PostgreSQL logical backup restored into a separate database. A second
+  instance of the same application read the incident, evidence, and audit
+  history using its restricted database role.
+- The original application container restarted and read the same incident
+  from the original database.
+
+This deployment used Docker on one Azure VM. Kubernetes pod replacement was
+verified independently in CI. The live Edit Pulse and Slack checks ran on the
+earlier pilot. A continuous private release still needs an operating window,
+a durable off-host backup destination, and live workload and alert checks on
+the PostgreSQL-backed configuration.
+
 ## Readiness workbook
 
 All 230 original items remain accounted for. The [readiness workbook](DataOps-Sentinel-Production-Readiness-Audit.xlsx) now records 74 Pass, 8 Fail, 132 Needs Review and 16 N/A. The four newly verified checks cover public isolation of internal endpoints, HTTPS redirection, operator sorting/filtering/search/pagination, and the live pilot smoke test. The pass rate excludes the 16 N/A items.
