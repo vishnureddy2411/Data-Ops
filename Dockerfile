@@ -9,6 +9,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/sentinel-venv \
     && pip install --no-cache-dir -r requirements.txt \
+    && python -m pip uninstall -y pip \
     && install -d -o 1000 -g 1000 /data
 COPY --chown=1000:1000 sentinel ./sentinel
 USER 1000:1000
