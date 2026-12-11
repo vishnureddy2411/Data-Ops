@@ -47,6 +47,28 @@ earlier pilot. A continuous private release still needs an operating window,
 a durable off-host backup destination, and live workload and alert checks on
 the PostgreSQL-backed configuration.
 
+## Azure security and performance recheck
+
+The private PostgreSQL deployment rejected unauthenticated incident requests and
+cross-tenant reads. It retained monitor-only mode, browser isolation headers,
+a loopback application binding, an unpublished PostgreSQL port, TLS on
+application database sessions, and forced row-level security on the incident,
+evidence, and audit tables. Configuration and backup files were root-only.
+
+Set each container to one vCPU, with 512 MiB for Sentinel and 768 MiB for
+PostgreSQL. Each round ran 240 authenticated, read-only requests at concurrency
+eight against incident summary, list, and detail. Endpoint p95 was 42.0–59.4 ms
+before changes and 34.9–46.0 ms after both patched images were in service.
+All requests in those rounds succeeded. These were same-VM measurements on
+the small validation database.
+
+Updated the PostgreSQL operating-system packages, removed the unused gosu
+binary, and started PostgreSQL directly as postgres. Removed pip from the
+Sentinel runtime. The exact-image Trivy rescan reported no findings with a
+published fix in either image. Sentinel had no high or critical findings.
+PostgreSQL retained 3 critical and 91 high findings without a published fix in
+the scan. Track those findings before an always-on release.
+
 ## Readiness workbook
 
 All 230 original items remain accounted for. The [readiness workbook](DataOps-Sentinel-Production-Readiness-Audit.xlsx) now records 74 Pass, 8 Fail, 132 Needs Review and 16 N/A. The four newly verified checks cover public isolation of internal endpoints, HTTPS redirection, operator sorting/filtering/search/pagination, and the live pilot smoke test. The pass rate excludes the 16 N/A items.
