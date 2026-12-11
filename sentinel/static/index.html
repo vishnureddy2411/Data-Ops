@@ -3,19 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#15243d">
+<meta name="theme-color" content="#131829">
 <title>DataOps Sentinel</title>
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/app.js" defer></script>
 </head>
 <body>
+<a class="skip-link" href="#main-content">Skip to content</a>
 <header class="top">
-  <a class="brand" href="#overview"><span class="mark" aria-hidden="true">◈</span> DataOps <strong>Sentinel</strong></a>
-  <div class="top-right"><a href="/docs">API docs ↗</a><button id="signout" hidden>Sign out</button></div>
+  <a class="brand" href="#overview"><span class="mark" aria-hidden="true">◆</span><span>DataOps <strong>Sentinel</strong></span></a>
+  <div class="top-right"><a href="/docs"><span class="api-full">API reference</span><span class="api-short">API</span></a><button id="signout" hidden>Sign out</button></div>
 </header>
-<main>
+<main id="main-content" tabindex="-1">
   <section id="login" class="panel narrow" hidden>
     <h1>Connect to Sentinel</h1>
+    <p>Sign in to your workspace to monitor pipelines and manage incidents.</p>
     <p id="sso" hidden><a href="/api/auth/login">Sign in with your identity provider</a></p>
     <form id="login-form"><label for="token">Access token</label>
       <input id="token" type="password" required autocomplete="off"><button class="primary">Connect</button>
@@ -23,11 +25,12 @@
   </section>
   <section id="workspace" hidden>
     <nav class="side" aria-label="Workspace">
-      <a href="#overview">Overview</a>
-      <a href="#telemetry">Telemetry</a>
-      <a href="#incidents">Incidents</a>
-      <a href="#approvals">Approvals</a>
-      <a href="#recoveries">Recovery history</a>
+      <span class="nav-label">Workspace</span>
+      <a href="#overview"><span class="nav-icon" aria-hidden="true">▦</span>Overview</a>
+      <a href="#telemetry"><span class="nav-icon" aria-hidden="true">≋</span>Telemetry</a>
+      <a href="#incidents"><span class="nav-icon" aria-hidden="true">◇</span>Incidents</a>
+      <a href="#approvals"><span class="nav-icon" aria-hidden="true">✓</span>Approvals</a>
+      <a href="#recoveries"><span class="nav-icon" aria-hidden="true">↺</span>Recovery history</a>
     </nav>
     <div class="content">
       <div class="intro">
@@ -35,12 +38,21 @@
         <p id="page-description"></p></div>
         <button id="demo" class="primary" hidden>Run sample incident</button>
       </div>
+      <div id="page-loading" role="status" hidden>Loading workspace…</div>
       <section id="overview" hidden>
         <div class="stats" id="stats"></div>
+        <div class="overview-grid">
         <section class="panel" aria-labelledby="recent-title">
           <div class="section-head"><h2 id="recent-title">Recent incidents</h2><a class="text-link" href="#incidents">View incident queue →</a></div>
           <div id="recent"></div>
         </section>
+        <section class="panel quick-panel" aria-labelledby="shortcuts-title">
+          <div class="section-head"><h2 id="shortcuts-title">Quick access</h2></div>
+          <a href="#telemetry"><span aria-hidden="true">≋</span><div><strong>Source health</strong><small>Inspect reporting and freshness</small></div><b aria-hidden="true">→</b></a>
+          <a href="#approvals"><span aria-hidden="true">✓</span><div><strong>Pending approvals</strong><small>Review remediation plans</small></div><b aria-hidden="true">→</b></a>
+          <a href="#recoveries"><span aria-hidden="true">↺</span><div><strong>Verified recoveries</strong><small>Search past resolutions</small></div><b aria-hidden="true">→</b></a>
+        </section>
+        </div>
       </section>
       <div class="layout" id="incident-workspace" hidden>
         <aside class="panel queue">
