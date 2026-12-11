@@ -91,7 +91,11 @@ def verify(origin):
         page.get_by_role("link", name="payments-enrichment").click()
         expect(page.locator("#detail .badge")).to_have_text("resolved")
         expect(page.get_by_role("heading", name="Root cause hypotheses")).to_be_visible()
-        page.get_by_role("button", name="Run sample incident").click()
+        with page.expect_response("**/api/demo/incident") as created:
+            page.get_by_role("button", name="Run sample incident").click()
+        incident = created.value.json()["incident_id"]
+        page.wait_for_url(f"**/#incidents/{incident}/diagnosis")
+        expect(page.locator("#detail .badge")).to_have_text("investigating")
         page.get_by_role("link", name="Remediation", exact=True).click()
         page.get_by_label("Outcome", exact=True).select_option("false_positive")
         page.get_by_label("Reason recorded in audit history").fill("Sample alert was reviewed")
