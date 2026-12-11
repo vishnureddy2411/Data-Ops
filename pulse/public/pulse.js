@@ -9,7 +9,9 @@ async function refresh() {
     const now = Math.floor(Date.now() / 60000) * 60;
     const visible = minutes.filter((row) => row.minute_epoch >= now - 29 * 60 && row.minute_epoch <= now);
     const latest = minutes.at(-1);
-    byId("status").textContent = latest && now - latest.minute_epoch <= 120 ? "Live" : "Delayed";
+    const live = latest && now - latest.minute_epoch <= 120;
+    byId("status").textContent = live ? "Live" : "Delayed";
+    byId("status").dataset.state = live ? "live" : "delayed";
     byId("updated").textContent = latest ? "Latest bucket " + minute(latest.minute_epoch) + " UTC" : "Waiting for the first summary.";
     for (const [id, key] of [["count", "edits"], ["added", "bytes_added"], ["removed", "bytes_removed"]]) {
       byId(id).textContent = visible.length ? number.format(visible.reduce((sum, row) => sum + row[key], 0)) : "—";
@@ -33,6 +35,7 @@ async function refresh() {
     }));
   } catch {
     byId("status").textContent = "Feed unavailable";
+    byId("status").dataset.state = "delayed";
   }
 }
 refresh();

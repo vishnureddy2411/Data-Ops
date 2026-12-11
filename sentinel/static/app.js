@@ -20,6 +20,7 @@ let telemetryCursors = [null];
 let currentPage;
 let currentSection;
 let refreshVersion = 0;
+let navigationVersion = 0;
 const pages = {
   overview: ["Overview", "Track streaming incidents, approvals, and verified recoveries."],
   telemetry: ["Telemetry", "See when each pipeline source last reported a health observation."],
@@ -42,6 +43,7 @@ async function loadPage() {
     telemetryCursors = [null];
   }
   currentPage = nextPage;
+  byId("workspace").dataset.page = currentPage;
   currentSection = Object.hasOwn(sections, section) ? section : nextPage === "approvals" ? "actions" : "diagnosis";
   selected = /^[1-9][0-9]*$/.test(id) && Number.isSafeInteger(Number(id)) ? Number(id) : undefined;
   const [title, description] = pages[currentPage];
@@ -61,7 +63,13 @@ async function loadPage() {
   byId("detail").replaceChildren();
   byId("previous-incidents").hidden = true;
   byId("next-incidents").hidden = true;
-  await refresh();
+  byId("page-loading").hidden = false;
+  const navigation = ++navigationVersion;
+  try {
+    await refresh();
+  } finally {
+    if (navigationVersion === navigation) byId("page-loading").hidden = true;
+  }
 }
 
 function incidentLink(page, id, section) {
@@ -70,13 +78,16 @@ function incidentLink(page, id, section) {
 
 function navigate(hash) {
   if (location.hash !== hash) history.pushState(null, "", hash);
-  byId("page-title").focus();
+  byId("page-title").focus({ preventScroll: true });
+  window.scrollTo({ top: 0, behavior: "instant" });
   return loadPage();
 }
 
 window.addEventListener("hashchange", () => {
+  if (location.hash === "#main-content") return;
   if (user) {
-    byId("page-title").focus();
+    byId("page-title").focus({ preventScroll: true });
+    window.scrollTo({ top: 0, behavior: "instant" });
     run(loadPage);
   }
 });
@@ -110,7 +121,7 @@ async function connect() {
   byId("login").hidden = true;
   byId("workspace").hidden = false;
   byId("signout").hidden = false;
-  byId("tenant").textContent = user.tenant + " / " + user.role;
+  byId("tenant").textContent = user.tenant + " / " + user.role + (monitoringOnly ? " · Monitor only" : "");
   byId("demo").hidden = !demoEnabled || user.actor !== "demo-operator";
   await loadPage();
 }
@@ -129,10 +140,14 @@ function panel(title, items, empty) {
 }
 
 function incidentEntry(item, href) {
-  const link = node("a", item.pipeline, "queue-entry");
+  const link = node("a", undefined, "queue-entry");
+  link.append(node("span", item.pipeline, "incident-name"));
   link.href = href;
   const status = item.manually_closed ? "Closed by operator" : label(item.status);
-  link.append(node("small", "#" + item.id + " · " + status));
+  link.append(node("small", "#" + item.id));
+  const badge = node("span", status, "badge");
+  badge.dataset.status = item.status;
+  link.append(badge);
   return link;
 }
 
@@ -159,14 +174,19 @@ async function refresh() {
   if (version !== refreshVersion) return;
   if (overview) {
     const counts = [
-      ["Open incidents", summary.open, "#incidents"],
-      ["Awaiting approval", summary.awaiting_approval, "#approvals"],
-      ["Verified recoveries", summary.resolved, "#recoveries"],
+      ["Open incidents", summary.open, "#incidents", "◇", "open"],
+      ["Awaiting approval", summary.awaiting_approval, "#approvals", "✓", "pending"],
+      ["Verified recoveries", summary.resolved, "#recoveries", "↺", "resolved"],
     ];
-    byId("stats").replaceChildren(...counts.map(([title, count, href]) => {
-      const stat = node("a", title, "stat");
+    byId("stats").replaceChildren(...counts.map(([title, count, href, icon, kind]) => {
+      const stat = node("a", undefined, "stat");
       stat.href = href;
-      stat.append(node("strong", count));
+      stat.dataset.kind = kind;
+      const symbol = node("span", icon, "stat-icon");
+      symbol.setAttribute("aria-hidden", "true");
+      const arrow = node("span", "→", "stat-arrow");
+      arrow.setAttribute("aria-hidden", "true");
+      stat.append(symbol, arrow, node("strong", count), node("span", title, "stat-label"));
       return stat;
     }));
     byId("recent").replaceChildren(...incidents.map((item) =>
